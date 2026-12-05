@@ -1,42 +1,18 @@
-import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { AgentConfig } from "./config.js";
-import { createManagedWorktree } from "./git-worktrees.js";
-import { isPathInsideRoot, resolveCanonicalAllowedPath } from "./roots.js";
+import { createManagedWorktree, isManagedWorkspace } from "./git-worktrees.js";
+import { resolveCanonicalAllowedPath } from "./roots.js";
 import { SqliteWorkspaceStore } from "./workspace-store.js";
 import type { LocalAgentWorkspaceScope } from "./local-agent-store.js";
 import { WorkflowError } from "./workflow-types.js";
-
-// Native realpath expands Windows 8.3 short names (RUNNER~1), matching the async realpath in roots.ts.
-// The JS-implemented realpathSync does not, so mixing the two makes equal paths look unrelated.
-const canonical = realpathSync.native;
-
-export function isManagedWorkflowWorkspace(config: AgentConfig, root: string, id: string): boolean {
-  const store = new SqliteWorkspaceStore(config.stateDir);
-
-  try {
-    const workspace = store.getSession(id);
-
-    if (!workspace || workspace.status !== "active" || !workspace.managed || workspace.mode !== "worktree" || !workspace.sourceRoot) return false;
-    const path = canonical(root);
-
-    return path === canonical(workspace.root)
-      && isPathInsideRoot(path, canonical(config.worktreeRoot))
-      && config.allowedRoots.some((allowed) => {
-        try { return isPathInsideRoot(canonical(workspace.sourceRoot!), canonical(allowed)); }
-        catch { return false; }
-      });
-  } catch { return false; }
-  finally { store.close(); }
-}
 
 export async function createWorkflowWorkspace(config: AgentConfig, source: LocalAgentWorkspaceScope): Promise<LocalAgentWorkspaceScope> {
   let sourcePath = source.workspaceRoot;
   let baseRef: string | undefined;
 
-  if (source.workspaceId && isManagedWorkflowWorkspace(config, sourcePath, source.workspaceId)) {
+  if (source.workspaceId && isManagedWorkspace(config, sourcePath, source.workspaceId)) {
     const store = new SqliteWorkspaceStore(config.stateDir);
 
     try {

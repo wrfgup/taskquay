@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createRequire } from "node:module";
+import { isPathInsideRoot } from "../../src/roots.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -157,6 +158,7 @@ async function runScenario(
   const server = await startServer(checkout, serverLog, {
     ...process.env,
     HOME: dirs.home,
+    CODEX_HOME: join(dirs.home, ".codex"),
     DEVSPACE_CONFIG_DIR: dirs.config,
     DEVSPACE_OAUTH_OWNER_TOKEN: ownerToken,
     ...scenario.env,
@@ -332,7 +334,7 @@ async function prepareFixture(fixture: string, scenario: Scenario, home: string)
 async function writeFixtureFile(root: string, path: string, content: string): Promise<void> {
   const target = resolve(root, path);
 
-  if (!target.startsWith(`${root}/`)) throw new Error(`Fixture path escapes the fixture: ${path}`);
+  if (!isPathInsideRoot(target, root) || target === root) throw new Error(`Fixture path escapes the fixture: ${path}`);
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, content);
 }
@@ -541,7 +543,7 @@ async function startHost(
       if (url.pathname.startsWith("/assets/")) {
         const asset = resolve(hostDistRoot, `.${url.pathname}`);
 
-        if (!asset.startsWith(`${hostDistRoot}/`)) throw new Error("Invalid asset path");
+        if (!isPathInsideRoot(asset, hostDistRoot) || asset === hostDistRoot) throw new Error("Invalid asset path");
         res.setHeader("content-type", asset.endsWith(".js") ? "text/javascript" : asset.endsWith(".css") ? "text/css" : "application/octet-stream");
         res.end(await readFile(asset));
 

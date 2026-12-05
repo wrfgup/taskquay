@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { inspectDesktopCatalog } from "./codex-desktop-catalog.js";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DesktopProjectMissingError, inspectDesktopCatalog, readDesktopCatalog } from "./codex-desktop-catalog.js";
 import { projectPathKey, registerProject } from "./codex-projects.js";
 
 const home = "C:\\Users\\fixture\\.codex", root = "D:\\projects\\voice-memory";
@@ -15,6 +19,29 @@ test("app-server registration is not Desktop client registration", () => {
   assert.deepEqual(inspectDesktopCatalog(state, ["d:/projects/voice-memory"], home, projectPathKey),
     { clientProjectId: "client", projectId: "canonical", threadIds: ["original"] });
   assert.equal(state.future, "preserve");
+});
+
+test("Desktop SQLite catalog takes precedence over the legacy JSON snapshot", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "devspace-desktop-catalog-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, ".codex-global-state.json"), JSON.stringify(state));
+  const migrated = { ...state, "thread-project-assignments": { recent: { projectKind: "local", projectId: "client" } } };
+  const db = new DatabaseSync(join(directory, ".codex-global-state.sqlite"));
+  try {
+    db.exec("CREATE TABLE settings (scope TEXT, key TEXT, value TEXT, PRIMARY KEY (scope, key))");
+    const insert = db.prepare("INSERT INTO settings VALUES ('global', ?, ?)");
+    for (const [key, value] of Object.entries(migrated)) insert.run(key, JSON.stringify(value));
+    const key = (value: string) => value === home ? directory : projectPathKey(value);
+    const mappings = { [`local:${directory}`]: { client: "canonical" } };
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'app-server-project-id-by-legacy-project-id-by-host'").run(JSON.stringify(mappings));
+    assert.deepEqual(await readDesktopCatalog([root], directory, key), {
+      clientProjectId: "client", projectId: "canonical", threadIds: ["recent"],
+    });
+    db.prepare("UPDATE settings SET value = '{}' WHERE key = 'local-projects'").run();
+    await assert.rejects(readDesktopCatalog([root], directory, key), DesktopProjectMissingError);
+  } finally {
+    db.close();
+  }
 });
 
 test("client assignment disambiguates an earlier server-only registration without creating or deleting projects", async () => {

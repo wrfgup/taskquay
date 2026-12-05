@@ -5,6 +5,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createConnection, createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 import {
@@ -29,6 +31,11 @@ import {
 import type { RunOverrides, StartLocalAgentInput } from "./local-agent-manager.js";
 import type { LocalAgentRecord } from "./local-agent-store.js";
 import type { WorkflowCall, WorkflowEvent, WorkflowRun, WorkflowRunInput } from "./workflow-types.js";
+import { defaultDevspaceConfig } from "./config-schema.js";
+import { loadAgentConfig } from "./config.js";
+import { writeDevspaceConfig } from "./user-config.js";
+import { SqliteWorkspaceStore } from "./workspace-store.js";
+import { localAgentProviderConfigRevision } from "./local-agent-config.js";
 
 const CONFIG_REVISION = "test-provider-config";
 
@@ -274,6 +281,56 @@ test("the daemon reloads the same persisted configuration as its client", () => 
     { PATH: "/bin", DEVSPACE_CONFIG_DIR: "/alternate/config" },
     "the daemon must reload the same persisted configuration as its client",
   );
+});
+
+test("the standalone daemon authorizes a persisted worktree when workflows are off", async (t) => {
+  const { root, onCleanup } = await fixture(t);
+  const stateDir = join(root, "state");
+  const sourceRoot = join(root, "checkout");
+  const worktreeRoot = join(root, "worktrees");
+  const workspaceRoot = join(worktreeRoot, "managed");
+  await mkdir(sourceRoot);
+  await mkdir(workspaceRoot, { recursive: true });
+  const env = {
+    ...process.env,
+    DEVSPACE_CONFIG_DIR: join(root, "config"),
+    DEVSPACE_EXPERIMENTAL_WORKFLOWS: "0",
+    CODEX_HOME: join(root, "codex-home"),
+  };
+  const defaults = defaultDevspaceConfig();
+  writeDevspaceConfig({
+    ...defaults,
+    storage: { ...defaults.storage, stateDir },
+    workspaces: { ...defaults.workspaces, allowedRoots: [sourceRoot], worktreeRoot },
+    subagents: { enabled: false, instructions: "on-demand", providers: [] },
+  }, env);
+  const store = new SqliteWorkspaceStore(stateDir);
+  const workspaceId = "ws_cli_managed";
+  store.createSession({ id: workspaceId, root: workspaceRoot, sourceRoot, mode: "worktree", managed: true });
+  store.close();
+
+  const config = loadAgentConfig(env);
+  const client = new LocalAgentClient({
+    stateDir, configRevision: localAgentProviderConfigRevision(config.subagents),
+    spawnDaemon: () => {
+      const entry = fileURLToPath(new URL("./local-agent-daemon-main.ts", import.meta.url));
+      const child = spawn(process.execPath, ["--import", "tsx", entry], { env, windowsHide: true, stdio: "ignore" });
+      const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+      onCleanup(async () => {
+        await client.stop();
+        if (child.exitCode === null) child.kill();
+        await exited;
+      });
+    },
+  });
+  const scope = { workspaceId, workspaceRoot };
+  assert.deepEqual(unwrap(await client.list(scope)), []);
+  const wrongScope = await client.list({ ...scope, workspaceId: "ws_other" });
+  assert(wrongScope.isErr());
+  assert.equal(wrongScope.error.code, "WORKSPACE_NOT_ALLOWED");
+  const start = await client.start({ ...scope, target: "fixture-unknown", prompt: "No provider should be invoked." });
+  assert(start.isErr());
+  assert.equal(start.error.code, "UNKNOWN_TARGET");
 });
 
 test("the client proxies agent and workflow requests and stop closes workflows before agents", async (t) => {

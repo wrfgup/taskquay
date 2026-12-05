@@ -6,7 +6,7 @@ import { loadAgentConfig } from "./config.js";
 import { resolveCliWorkspaceContext } from "./cli-workspace.js";
 import { createLocalAgentClient } from "./local-agent-client.js";
 import type { WorkflowCall, WorkflowRun, WorkflowRunInput } from "./workflow-types.js";
-import { isManagedWorkflowWorkspace } from "./workflow-workspaces.js";
+import { isManagedWorkspace } from "./git-worktrees.js";
 
 export async function runWorkflowCommand(args: string[], json: boolean): Promise<void> {
   try {
@@ -24,7 +24,7 @@ export async function runWorkflowCommand(args: string[], json: boolean): Promise
       config.allowedRoots,
       process.env,
       process.cwd(),
-      (root, id) => isManagedWorkflowWorkspace(config, root, id),
+      (root, id) => isManagedWorkspace(config, root, id),
     );
 
     const client = createLocalAgentClient(config);

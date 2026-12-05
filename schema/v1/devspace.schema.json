@@ -331,6 +331,11 @@
                 "minLength": 1,
                 "pattern": "\\S"
               },
+              "windowsSandbox": {
+                "description": "Use Microsoft Execution Containers for this Codex provider on Windows. Turn permissions and managed policy still apply.",
+                "type": "string",
+                "const": "mxc"
+              },
               "config": {
                 "type": "object",
                 "properties": {

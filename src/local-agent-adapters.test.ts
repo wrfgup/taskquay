@@ -233,3 +233,14 @@ test("multiple instances of one driver are created with agent-scoped runtimes", 
   );
   assert.deepEqual(drivers.map((driver) => driver.runtimePolicy.scope), ["agent", "agent"]);
 });
+
+test("a configured Codex instance retains read-only and provider lifecycle capabilities", () => {
+  const subagents = parseSubagentsConfig({
+    enabled: true,
+    providers: [{ id: "codex-work", driver: "codex", enabled: true, windowsSandbox: "mxc" }],
+  });
+  const [driver] = createLocalAgentDrivers({ subagents });
+  assert.equal(driver?.readOnlyConcurrency, true);
+  assert.equal(driver?.persistentProfileInstructions, true);
+  assert.equal(driver?.reportsWorkLifecycle, true);
+});

@@ -53,6 +53,8 @@ const providerSchema = z.object({
   driver: z.enum(inputDriverKinds).optional(),
   ...providerFields,
   command: commandSchema,
+  windowsSandbox: z.literal("mxc").optional()
+    .describe("Use Microsoft Execution Containers for this Codex provider on Windows. Turn permissions and managed policy still apply."),
   config: acpConfigSchema.optional(),
 }).strict().superRefine((provider, context) => {
   const driver = provider.driver
@@ -75,6 +77,10 @@ const providerSchema = z.object({
       path: ["config"],
       message: `${driver} does not support ACP config.`,
     });
+  }
+
+  if (driver !== "codex" && provider.windowsSandbox !== undefined) {
+    context.addIssue({ code: "custom", path: ["windowsSandbox"], message: "Only Codex supports this Windows sandbox option." });
   }
 
   const flavor = provider.config?.flavor
@@ -284,6 +290,7 @@ export function localAgentProviderConfigRevision(config: SubagentsConfig): strin
       readOnlyDefaults: provider.readOnlyDefaults,
       reasoningLimits: provider.reasoningLimits,
       historyHandoff: provider.historyHandoff,
+      windowsSandbox: provider.windowsSandbox,
     }));
 
   return createHash("sha256")

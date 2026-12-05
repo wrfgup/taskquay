@@ -3,6 +3,7 @@ import { isErrorValue, isObjectValue, optionalFields } from "./json-value.js";
 import type { WireInput } from "./json-value.js";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
+import { lstatSync, realpathSync } from "node:fs";
 import { promisify } from "node:util";
 import { lstat, mkdir, realpath, rm, stat } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
@@ -10,9 +11,11 @@ import { Result, TaggedError, type Result as BetterResult } from "better-result"
 import type { AgentConfig } from "./config.js";
 import {
   assertAllowedPath,
+  canonicalPathIdentity,
   isPathInsideRoot,
   resolveCanonicalAllowedPath,
 } from "./roots.js";
+import { SqliteWorkspaceStore } from "./workspace-store.js";
 import type {
   WorkspaceRecoveryKind,
   WorkspaceSession,
@@ -21,6 +24,40 @@ import type {
 } from "./workspace-store.js";
 
 const execFileAsync = promisify(execFile);
+
+export function isManagedWorkspace(
+  config: Pick<AgentConfig, "stateDir" | "worktreeRoot" | "allowedRoots">,
+  root: string,
+  id: string,
+): boolean {
+  const store = new SqliteWorkspaceStore(config.stateDir);
+
+  try {
+    const workspace = store.getSession(id);
+    if (workspace?.status !== "active" || !workspace.managed || workspace.mode !== "worktree" || !workspace.sourceRoot) return false;
+
+    const entry = lstatSync(workspace.root);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) return false;
+    const canonical = realpathSync.native;
+    const path = canonical(root);
+    const worktreeRoot = canonical(config.worktreeRoot);
+    if (canonicalPathIdentity(path) !== canonicalPathIdentity(canonical(workspace.root))
+      || canonicalPathIdentity(path) === canonicalPathIdentity(worktreeRoot)
+      || !isPathInsideRoot(workspace.root, config.worktreeRoot)
+      || !isPathInsideRoot(path, worktreeRoot)) return false;
+
+    const sourceRoot = workspace.sourceRoot;
+    const source = canonical(sourceRoot);
+    return config.allowedRoots.some((allowed) => {
+      try { return isPathInsideRoot(sourceRoot, allowed) && isPathInsideRoot(source, canonical(allowed)); }
+      catch { return false; }
+    });
+  } catch {
+    return false;
+  } finally {
+    store.close();
+  }
+}
 
 export class GitWorktreeError extends Error {
   constructor(

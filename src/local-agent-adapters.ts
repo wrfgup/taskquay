@@ -63,7 +63,7 @@ export function createLocalAgentProviderRegistry(
   options: LocalAgentDriverOptions = {},
 ): LocalAgentProviderRegistry {
   return new LocalAgentProviderRegistry()
-    .register("codex", ({ env }) => new CodexLocalAgentDriver(env))
+    .register("codex", ({ env, instance }) => new CodexLocalAgentDriver(env, undefined, instance.windowsSandbox))
     .register("claude", ({ env, envOverrides }) => new ClaudeLocalAgentDriver(options.claudeQueryFactory, env, envOverrides))
     .register("opencode", ({ env }) => new OpencodeLocalAgentDriver({ factory: options.opencodeFactory, env }))
     .register("pi", ({ env }) => new PiLocalAgentDriver(options.piRpcFactory, env))

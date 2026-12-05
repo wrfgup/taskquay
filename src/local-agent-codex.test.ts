@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test";
 import {
   CodexAppServerRuntime,
   CodexLocalAgentDriver,
+  codexAppServerArgs,
   codexCommandEnvironment,
   parseCodexVersion,
   resolveCodexCommand,
@@ -103,6 +104,12 @@ async function codexFixture(t: TestContext) {
 }
 
 const skipOnWindows = { skip: process.platform === "win32" };
+
+test("MXC starts only the opted-in Windows app-server with a sandbox override", () => {
+  assert.deepEqual(codexAppServerArgs("mxc", "win32"), ["-c", "windows.sandbox=mxc", "app-server"]);
+  assert.deepEqual(codexAppServerArgs(undefined, "win32"), ["app-server"]);
+  assert.deepEqual(codexAppServerArgs("mxc", "linux"), ["app-server"]);
+});
 
 test("codex version, sandbox, and command environment helpers", () => {
   assert.equal(parseCodexVersion("codex-cli 0.9.1"), "0.9.1");

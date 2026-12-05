@@ -1,8 +1,9 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import * as z from "zod/v4";
 
-// Read-only compatibility view of Desktop 26.901.6511.0. Desktop owns all writes.
+// Desktop owns the catalog. Older releases stored it in a JSON file.
 const savedProject = z.object({ id: z.string(), name: z.string(), rootPaths: z.array(z.string()).min(1),
   createdAt: z.number(), updatedAt: z.number() }).passthrough();
 const catalog = z.object({
@@ -37,5 +38,20 @@ export function inspectDesktopCatalog(value: unknown, roots: string[], home: str
 }
 
 export async function readDesktopCatalog(roots: string[], home: string, key: (path: string) => string) {
+  const databasePath = join(home, ".codex-global-state.sqlite");
+  const database = await stat(databasePath, { throwIfNoEntry: false });
+  if (database) {
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const rows = z.array(z.object({ key: z.string(), value: z.string() })).parse(db.prepare(
+        `SELECT key, value FROM settings WHERE scope = 'global' AND key IN (
+          'local-projects', 'app-server-project-id-by-legacy-project-id-by-host', 'thread-project-assignments'
+        )`,
+      ).all());
+      return inspectDesktopCatalog(Object.fromEntries(rows.map(({ key, value }) => [key, JSON.parse(value)])), roots, home, key);
+    } finally {
+      db.close();
+    }
+  }
   return inspectDesktopCatalog(JSON.parse(await readFile(join(home, ".codex-global-state.json"), "utf8")), roots, home, key);
 }

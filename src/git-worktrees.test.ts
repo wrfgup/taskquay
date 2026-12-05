@@ -10,6 +10,7 @@ import { promisify } from "node:util";
 import { Result, type Result as BetterResult } from "better-result";
 import {
   cleanupManagedWorktrees,
+  isManagedWorkspace,
   ManagedWorktreeError,
   managedWorktreeRecoveryRef,
   restoreManagedWorktree,
@@ -21,6 +22,23 @@ import {
 } from "./workspace-store.js";
 
 const execFileAsync = promisify(execFile);
+
+test("only the active managed worktree for an allowed source can be delegated", async (t) => {
+  const id = "ws_managed";
+  const fixture = await worktreeFixture(t, id);
+  const config = {
+    stateDir: join(fixture.root, "state"),
+    worktreeRoot: fixture.worktreeRoot,
+    allowedRoots: [fixture.sourceRoot],
+  };
+  assert.equal(isManagedWorkspace(config, fixture.worktreePath, id), true);
+  assert.equal(isManagedWorkspace(config, fixture.worktreePath, "ws_wrong"), false);
+  assert.equal(isManagedWorkspace(config, fixture.worktreeRoot, id), false);
+  assert.equal(isManagedWorkspace({ ...config, allowedRoots: [] }, fixture.worktreePath, id), false);
+
+  unwrap(fixture.store.markSessionPruned(id));
+  assert.equal(isManagedWorkspace(config, fixture.worktreePath, id), false);
+});
 
 test("stale clean worktrees at their base are removed without recovery refs", async (t) => {
   const fixture = await worktreeFixture(t, "ws_clean");

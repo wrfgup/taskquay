@@ -1339,13 +1339,11 @@ export class LocalAgentManager {
     try {
       return Result.ok(assertAllowedPath(normalized, [...this.allowedRoots]));
     } catch (cause) {
-      // Workflow-managed workspaces live outside the allowed roots; the owner vouches for them.
-      if (workspaceId) {
-        try {
-          if (this.authorizeManagedWorkspace?.(normalized, workspaceId)) return Result.ok(normalized);
-        } catch {
-          // Preserve the original containment failure below.
-        }
+      // A persisted managed worktree can live outside the source checkout's allowed root.
+      try {
+        if (this.authorizeManagedWorkspace?.(normalized, workspaceId)) return Result.ok(normalized);
+      } catch {
+        // Preserve the original containment failure below.
       }
 
       return Result.err(new AgentScopeError({

@@ -59,6 +59,9 @@ class ProviderInstanceDriver implements LocalAgentDriver {
   readonly provider: LocalAgentDriverKind;
   readonly runtimePolicy: LocalAgentDriver["runtimePolicy"];
   readonly capabilities: LocalAgentDriver["capabilities"];
+  readonly readOnlyConcurrency: LocalAgentDriver["readOnlyConcurrency"];
+  readonly persistentProfileInstructions: LocalAgentDriver["persistentProfileInstructions"];
+  readonly reportsWorkLifecycle: LocalAgentDriver["reportsWorkLifecycle"];
 
   constructor(
     readonly providerInstanceId: LocalAgentProviderInstanceId,
@@ -67,6 +70,9 @@ class ProviderInstanceDriver implements LocalAgentDriver {
     this.provider = driver.provider;
     this.runtimePolicy = driver.runtimePolicy;
     this.capabilities = driver.capabilities;
+    this.readOnlyConcurrency = driver.readOnlyConcurrency;
+    this.persistentProfileInstructions = driver.persistentProfileInstructions;
+    this.reportsWorkLifecycle = driver.reportsWorkLifecycle;
   }
 
   createRuntime(context: Parameters<LocalAgentDriver["createRuntime"]>[0]) {

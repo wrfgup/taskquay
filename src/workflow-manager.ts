@@ -21,7 +21,8 @@ import {
   WorkflowError, workflowFailure, workflowTerminal,
   type WorkflowAgentOptions, type WorkflowCall, type WorkflowEvent, type WorkflowRun, type WorkflowRunInput, type WorkflowSnapshot,
 } from "./workflow-types.js";
-import { createWorkflowWorkspace, isManagedWorkflowWorkspace } from "./workflow-workspaces.js";
+import { isManagedWorkspace } from "./git-worktrees.js";
+import { createWorkflowWorkspace } from "./workflow-workspaces.js";
 
 interface WorkflowManagerOptions {
   store: WorkflowStore;
@@ -500,7 +501,7 @@ export class WorkflowManager {
       root = await realpath(scope.workspaceRoot);
 
       if (this.options.allowedRoots) {
-        const managed = this.options.config && scope.workspaceId && isManagedWorkflowWorkspace(this.options.config, root, scope.workspaceId);
+        const managed = this.options.config && scope.workspaceId && isManagedWorkspace(this.options.config, root, scope.workspaceId);
 
         if (!managed) await resolveCanonicalAllowedPath(root, root, [...this.options.allowedRoots]);
       }

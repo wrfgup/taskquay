@@ -122,6 +122,14 @@ test("duplicate providers and unknown ids without a driver are rejected", () => 
   );
 });
 
+test("only Codex providers can opt into MXC and changing it invalidates the daemon config revision", () => {
+  const initial = parseSubagentsConfig({ enabled: true, providers: [{ id: "codex", enabled: true }] });
+  const enabled = parseSubagentsConfig({ enabled: true, providers: [{ id: "codex", enabled: true, windowsSandbox: "mxc" }] });
+  assert.equal(enabled.providers[0]?.windowsSandbox, "mxc");
+  assert.notEqual(localAgentProviderConfigRevision(initial), localAgentProviderConfigRevision(enabled));
+  assert.throws(() => parseSubagentsConfig({ enabled: true, providers: [{ id: "claude", enabled: true, windowsSandbox: "mxc" }] }), /Only Codex/);
+});
+
 test("a named provider instance keeps its declared driver", () => {
   const namedInstance = parseSubagentsConfig({
     enabled: true,

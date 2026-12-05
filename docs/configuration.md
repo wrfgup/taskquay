@@ -157,6 +157,11 @@ or `[::1]`, with optional ports. Restart DevSpace after changing
 `oauth.allowedResourceUrls`: the provider reads this policy at server creation.
 After restarting, refresh tokens for removed aliases can no longer mint tokens.
 
+On Windows, a Codex provider can set `"windowsSandbox": "mxc"` on its entry in
+`subagents.providers` to select Microsoft Execution Containers. This requires a
+Codex CLI and Windows installation with MXC support. Codex still applies each
+turn's sandbox policy and administrator-managed requirements.
+
 ## Tool modes and UI
 
 `tools.mode` accepts two values:

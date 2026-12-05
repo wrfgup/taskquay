@@ -1,7 +1,7 @@
 import { isJsonString, isObjectValue } from "../../src/json-value.js";
 import type { JsonObject, WireInput } from "../../src/json-value.js";
 import { readFile, readdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename } from "node:path";
 
 /**
  * A QA scenario is a fixture project plus an ordered list of MCP tool calls.
@@ -55,12 +55,12 @@ export async function listScenarioNames(): Promise<string[]> {
 export async function loadScenario(nameOrPath: string): Promise<Scenario> {
   const path = nameOrPath.endsWith(".json")
     ? nameOrPath
-    : join(scenariosDir.pathname, `${nameOrPath}.json`);
+    : new URL(`${nameOrPath}.json`, scenariosDir);
 
   // SAFETY: The surrounding checks or construction already match this type.
   const scenario = JSON.parse(await readFile(path, "utf8")) as Omit<Scenario, "name"> & { name?: string };
 
-  return { ...scenario, name: scenario.name ?? basename(path, ".json") };
+  return { ...scenario, name: scenario.name ?? basename(nameOrPath, ".json") };
 }
 
 export function resolveTemplates(value: WireInput, variables: Record<string, string | undefined>): WireInput {

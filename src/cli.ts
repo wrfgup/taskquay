@@ -76,7 +76,7 @@ import { logEvent } from "./logger.js";
 import { pruneStaleManagedWorktrees } from "./worktree-prune.js";
 import { runWorkflowCommand } from "./workflow-cli.js";
 import { workflowsEnabled } from "./workflow-flag.js";
-import { isManagedWorkflowWorkspace } from "./workflow-workspaces.js";
+import { isManagedWorkspace } from "./git-worktrees.js";
 
 type Command =
   | "serve"
@@ -812,7 +812,7 @@ function resolveAgentCliWorkspaceContext(config: AgentConfig) {
     config.allowedRoots,
     process.env,
     process.cwd(),
-    workflowsEnabled() ? (root, id) => isManagedWorkflowWorkspace(config, root, id) : undefined,
+    (root, id) => isManagedWorkspace(config, root, id),
   );
 }
 

@@ -103,7 +103,12 @@ export interface CodexAppServerRuntimeOptions {
   command: string;
   env: NodeJS.ProcessEnv;
   version?: string;
+  windowsSandbox?: "mxc";
   registerProject?: (roots: string[], threadIds: string[], env: NodeJS.ProcessEnv) => Promise<ProjectReceipt>;
+}
+
+export function codexAppServerArgs(windowsSandbox?: "mxc", platform = process.platform): string[] {
+  return platform === "win32" && windowsSandbox ? ["-c", `windows.sandbox=${windowsSandbox}`, "app-server"] : ["app-server"];
 }
 
 export type CodexControlMethod = "account/read" | "account/rateLimits/read" | "thread/read" | "thread/list" | "thread/loaded/list" |
@@ -146,7 +151,7 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
   private identityPromise?: Promise<{ instanceId: string; identityVerified: boolean }>;
 
   constructor(private readonly options: CodexAppServerRuntimeOptions) {
-    this.child = spawn(options.command, ["app-server"], {
+    this.child = spawn(options.command, codexAppServerArgs(options.windowsSandbox), {
       env: options.env,
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
@@ -480,6 +485,7 @@ export class CodexLocalAgentDriver implements LocalAgentDriver {
   constructor(
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly commandResolver: CodexCommandResolver = resolveCodexCommand,
+    private readonly windowsSandbox?: "mxc",
   ) {}
 
   async createRuntime(_context: LocalAgentRuntimeContext) {
@@ -513,6 +519,7 @@ export class CodexLocalAgentDriver implements LocalAgentDriver {
           command: command.executable,
           env: codexCommandEnvironment(this.env),
           version: command.version,
+          windowsSandbox: this.windowsSandbox,
           registerProject: ensureDesktopProject,
         });
 

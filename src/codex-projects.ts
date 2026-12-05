@@ -206,7 +206,10 @@ export async function registerProject(client: ProjectControl, input: {
 }
 
 export function desktopHome(env: NodeJS.ProcessEnv = process.env) { return resolve(env.CODEX_HOME ?? join(homedir(), ".codex")); }
-export function hasDesktop(env: NodeJS.ProcessEnv = process.env) { return existsSync(join(desktopHome(env), ".codex-global-state.json")); }
+export function hasDesktop(env: NodeJS.ProcessEnv = process.env) {
+  const home = desktopHome(env);
+  return existsSync(join(home, ".codex-global-state.sqlite")) || existsSync(join(home, ".codex-global-state.json"));
+}
 
 /** Only a verified Desktop binary is used; PATH may contain an older unrelated CLI. */
 export async function connectDesktopProjects(env: NodeJS.ProcessEnv = process.env): Promise<ProjectControl> {
