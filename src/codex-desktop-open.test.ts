@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { desktopWorkspaceLink, ensureClientProject, type DesktopOpenRuntime } from "./codex-desktop-open.js";
+import { DesktopRegistrationPendingError, desktopWorkspaceLink, ensureClientProject, type DesktopOpenRuntime } from "./codex-desktop-open.js";
 import { DesktopMappingPendingError, DesktopProjectMissingError } from "./codex-desktop-catalog.js";
 
 const root = "D:\\projects\\voice memory & prompt=not-an-instruction";
@@ -28,17 +28,28 @@ test("missing client project opens once and requires real saved mapping before s
   assert.equal((await ensureClientProject([root], f.runtime)).creation, "existing");
   assert.equal(f.links.length, 1);
 });
-test("schema/ambiguous mapping errors and missing multi-root projects never open a workspace", async () => {
-  for (const error of [new Error("unsupported client schema"), new DesktopMappingPendingError()]) {
-    const f = fixture(0); f.runtime.read = async () => { throw error; };
-    await assert.rejects(ensureClientProject([root], f.runtime)); assert.equal(f.links.length, 0);
-  }
+test("schema errors and missing multi-root projects never open a workspace", async () => {
+  const schema = fixture(0);
+  schema.runtime.read = async () => { throw new Error("unsupported client schema"); };
+  await assert.rejects(ensureClientProject([root], schema.runtime), /unsupported client schema/);
+  assert.equal(schema.links.length, 0);
   const f = fixture(100);
   await assert.rejects(ensureClientProject([root, "D:\\other"], f.runtime), /multi-root/);
   assert.equal(f.links.length, 0);
 });
+
+test("a saved project waits for its mapping without activating Desktop again", async () => {
+  const f = fixture(0);
+  let reads = 0;
+  f.runtime.read = async () => {
+    if (++reads < 3) throw new DesktopMappingPendingError();
+    return catalog;
+  };
+  assert.deepEqual(await ensureClientProject([root], f.runtime), { catalog, creation: "existing" });
+  assert.equal(f.links.length, 0);
+});
 test("launcher success alone and a silent client never become registration success", async () => {
   const f = fixture(100);
-  await assert.rejects(ensureClientProject([root], f.runtime, 500), /not yet verified/);
+  await assert.rejects(ensureClientProject([root], f.runtime, 500), DesktopRegistrationPendingError);
   assert.equal(f.links.length, 1);
 });

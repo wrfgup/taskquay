@@ -2,7 +2,9 @@ import { randomUUID, createHash } from "node:crypto";
 import { ConflictingToolAliasError, normalizeCachedToolCall } from "./mcp-cached-arguments.js";
 import { textPage, REPLY_BYTES } from "./bounded-reply.js";
 import { argumentFingerprint } from "./mcp-request-diagnostics.js";
-import { ensureDesktopProject } from "./codex-projects.js";
+import { ensureDesktopProject, type ProjectReceipt } from "./codex-projects.js";
+import { desktopWorkspaceLink } from "./codex-desktop-open.js";
+import { setTimeout as delay } from "node:timers/promises";
 import { WorkLedger as ProjectWorkLedger } from "./work-ledger.js";
 import { unsafeNarrow } from "./unsafe-narrow.js";
 import { isObjectValue, isJsonString, isJsonNumber, optionalFields } from "./json-value.js";
@@ -480,6 +482,7 @@ function registerMcpSurface(
   workspaceActivityJournal?: WorkspaceActivityJournal,
   registerProject: typeof ensureDesktopProject = ensureDesktopProject,
 ): void {
+  const desktopRegistrations = new Map<string, Promise<ProjectReceipt>>();
   const registrationTarget = trackToolActivity || workspaceActivityJournal
     ? withObservedToolHandlers(server, { trackToolActivity, workspaceActivityJournal })
     : server;
@@ -601,7 +604,16 @@ function registerMcpSurface(
       const projectLedger = new ProjectWorkLedger(config.stateDir);
       let devspaceProjectId: string;
       try { devspaceProjectId = projectLedger.project(workspace.root).id; } finally { projectLedger.close(); }
-      const projectRegistration = { devspaceProjectId, ...await registerProject([workspace.root]) };
+      let registration = desktopRegistrations.get(workspace.root);
+      if (!registration) {
+        const root = workspace.root;
+        registration = Promise.resolve().then(() => registerProject([root])).catch((): ProjectReceipt => ({
+          status: "partial", protocol: "codex-app-server-projects", roots: [root], createdDirectories: [], uiStatus: "unverified",
+          code: "DESKTOP_CONTROL_UNAVAILABLE",
+          action: "Inspect Codex Desktop registration for this workspace before delegating.",
+        })).finally(() => { desktopRegistrations.delete(root); });
+        desktopRegistrations.set(root, registration);
+      }
       const review = await reviewCheckpoints.initializeWorkspace({
         workspaceId: workspace.id,
         root: workspace.root,
@@ -682,6 +694,18 @@ function registerMcpSurface(
       const codeMode = codeModeRegistry
         ? { language: "javascript" as const, tool_signatures: codeModeRegistry.signatures() }
         : undefined;
+
+      // Workspace access does not depend on a GUI acknowledgement. Include the
+      // registration receipt if it is ready without holding the workspace response.
+      const registrationReceipt = await Promise.race([
+        registration,
+        delay(150, undefined, { ref: false }),
+      ]);
+      const projectRegistration = { devspaceProjectId, ...(registrationReceipt ?? {
+        status: "pending",
+        action: "Use this workspace now. If Codex Desktop asks you to trust the folder, confirm it there before delegating.",
+        ...(process.platform === "win32" ? { workspaceUrl: desktopWorkspaceLink(workspace.root) } : {}),
+      }) };
 
       const resultContent: ToolContent[] = [
         {

@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { readDesktopCatalog } from "./codex-desktop-catalog.js";
-import { ensureSavedDesktopProject } from "./codex-desktop-open.js";
+import { DesktopRegistrationPendingError, desktopWorkspaceLink, ensureSavedDesktopProject } from "./codex-desktop-open.js";
 import * as z from "zod/v4";
 import { assertAllowedPath, canonicalPathIdentity, expandHomePath, isPathInsideRoot } from "./roots.js";
+
+const execFileAsync = promisify(execFile);
 
 // Verified against bundled 0.153.4, 0.154.0-alpha.6.2, 0.155.0-alpha.9.2, 0.159.2
 // 0.163.0-alpha.10.2 and 0.167.0-alpha.3.2 generated experimental schemas. See scripts/verify-codex-project-schema.ts for
@@ -53,6 +56,7 @@ export interface ProjectReceipt {
   uiStatus: "unverified";
   action?: string;
   code?: string;
+  workspaceUrl?: string;
 }
 export function projectPathKey(path: string): string {
   // Do not lowercase Linux paths inside WSL. wsl$ and wsl.localhost are aliases.
@@ -217,10 +221,18 @@ export async function connectDesktopProjects(env: NodeJS.ProcessEnv = process.en
   const candidates = env.DEVSPACE_CODEX_DESKTOP_COMMAND ? [env.DEVSPACE_CODEX_DESKTOP_COMMAND]
     : base ? (await readdir(base, { withFileTypes: true })).filter((entry) => entry.isDirectory()).slice(0, 32)
       .map((entry) => join(base, entry.name, "codex.exe")) : [];
-  const command = candidates.find((candidate) => {
-    const probe = spawnSync(candidate, ["--version"], { env, windowsHide: true, encoding: "utf8", timeout: 5000 });
-    return probe.status === 0 && verifiedDesktopVersion(probe.stdout);
-  });
+  let command: string | undefined;
+  for (const candidate of candidates) {
+    try {
+      const { stdout } = await execFileAsync(candidate, ["--version"], { env, windowsHide: true, encoding: "utf8", timeout: 5000 });
+      if (verifiedDesktopVersion(stdout)) {
+        command = candidate;
+        break;
+      }
+    } catch {
+      // A stale bundled binary must not hide a later compatible one.
+    }
+  }
   if (!command) throw new Error(`No verified Desktop app-server (${VERIFIED_DESKTOP_VERSIONS.join(", ")}) found. Configure DEVSPACE_CODEX_DESKTOP_COMMAND or update the adapter; no model was started.`);
   const child = spawn(command, ["app-server"], { env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
   const pending = new Map<number, { method: string; resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
@@ -278,6 +290,11 @@ export async function ensureDesktopProject(roots: string[], threadIds: string[] 
     }
     return receipt;
   } catch (error) {
+    if (error instanceof DesktopRegistrationPendingError) {
+      return { protocol: PROJECT_PROTOCOL, status: "partial", roots, createdDirectories: [], uiStatus: "unverified",
+        clientRegistration: "missing_or_unverified", code: "DESKTOP_REGISTRATION_PENDING", action: error.message,
+        ...(roots.length === 1 && process.platform === "win32" ? { workspaceUrl: desktopWorkspaceLink(roots[0]!) } : {}) };
+    }
     return { protocol: PROJECT_PROTOCOL, status: "partial", roots, createdDirectories: [], uiStatus: "unverified",
       clientRegistration: "missing_or_unverified", code: "DESKTOP_CONTROL_UNAVAILABLE", action: error instanceof z.ZodError ? "Unsupported Desktop saved-project schema; update the adapter." : error instanceof Error ? error.message : "Inspect Desktop control connection." };
   } finally { await client?.close(); }

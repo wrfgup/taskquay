@@ -33,7 +33,7 @@ pnpm exec tsx scripts/verify-codex-project-schema.ts .local/codex-schema
 本轮执行 `pnpm exec tsx scripts/verify-codex-project-schema.ts .local/codex-0159-compat/schema`：12 份定义通过；`pnpm typecheck`：通过。相关测试命令为：
 
 ```text
-pnpm exec tsx scripts/test-with-receipt.ts src/codex-project-schema.test.ts src/codex-projects.test.ts src/codex-desktop-version.test.ts src/codex-desktop-package.test.ts src/codex-desktop-open.test.ts src/codex-desktop-catalog.test.ts src/codex-project-runtime.test.ts
+pnpm exec tsx scripts/test-with-receipt.ts src/codex-project-schema.test.ts src/codex-projects.test.ts src/codex-desktop-version.test.ts src/codex-desktop-open.test.ts src/codex-desktop-catalog.test.ts src/codex-project-runtime.test.ts
 ```
 
 相关测试共 42 项，42 pass、0 fail、0 skip，receipt 为 `releases/test-receipts/2026-10-01T07-59-26-329Z-2ac135e0-eb57-4810-a35d-c1bdaa0fd19f.json`，`sourceUnchanged: true`。其中 schema 校验测试 20 项。

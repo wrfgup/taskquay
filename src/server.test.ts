@@ -512,6 +512,34 @@ test("open_workspace reports aggregate review availability", async (t) => {
   assert.deepEqual(gitReview, { available: true });
 });
 
+test("open_workspace exposes a usable worktree while Desktop registration is pending", async (t) => {
+  let finishRegistration!: (receipt: Awaited<ReturnType<typeof ensureDesktopProject>>) => void;
+  const pending = new Promise<Awaited<ReturnType<typeof ensureDesktopProject>>>((resolve) => { finishRegistration = resolve; });
+  let registrationPath: string | undefined;
+  const context = await fixture(t, {
+    git: true,
+    registerProject: async ([root]) => {
+      registrationPath = root;
+      return pending;
+    },
+  });
+
+  try {
+    const opened = await context.client.callTool({ name: "open_workspace", arguments: { path: context.project, mode: "worktree" } });
+    assert.equal(opened.isError, undefined);
+    const workspace = structuredContent(opened);
+    assert.equal(workspace.mode, "worktree");
+    assert.equal(workspace.root, registrationPath);
+    assert.equal((workspace.project_registration as { status: string }).status, "pending");
+    assert.match(JSON.stringify(opened._meta), /"mode":"worktree"/);
+
+    const read = await context.client.callTool({ name: "read", arguments: { workspace_id: workspace.workspace_id, path: "README.md", limit: 1 } });
+    assert.match(JSON.stringify(read.content), /hello/);
+  } finally {
+    finishRegistration(await registerProject([context.project]));
+  }
+});
+
 test("show_changes reviews an unborn repository through the MCP tool surface", async (t) => {
   const context = await fixture(t, { uiEnabled: false });
   await git(context.project, ["init"]);
@@ -1555,6 +1583,7 @@ async function fixture(
     uiEnabled?: boolean;
     experimentalCodeMode?: boolean;
     captureActivity?: boolean;
+    registerProject?: typeof ensureDesktopProject;
   } = {},
 ): Promise<ServerFixture> {
   const root = await mkdtemp(join(tmpdir(), "devspace-server-test-"));
@@ -1655,7 +1684,7 @@ async function fixture(
     [],
     undefined,
     activityJournal,
-    registerProject,
+    options.registerProject ?? registerProject,
   );
 
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
