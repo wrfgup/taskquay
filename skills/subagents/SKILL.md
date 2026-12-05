@@ -44,51 +44,105 @@ Discover usable targets instead of guessing names:
 devspace agents targets
 ```
 
-Each line is a `<provider name="..."/>` or `<profile name="..." provider="...">description</profile>` fragment. Pass the profile or provider `name` as `<profile-or-provider>`. Prefer a matching profile. Use a provider target when no profile fits or the task needs a specific provider. Keep the configured model and effort unless the task requires a supported override.
+Each line is one of:
+
+- `<provider name="codex" .../>`: an installed coding agent you can run directly.
+- `<profile name="..." provider="...">description</profile>`: a named role (instructions plus provider) defined in `.devspace/agents/` or `~/.devspace/agents/`.
+- `<unavailable name="cursor">reason</unavailable>`: a provider that cannot run on this machine, with the reason. Do not use it.
+- `<disabled>`: subagents are switched off in the DevSpace config; tell the user instead of retrying.
+
+Pass the `name` as `<profile-or-provider>`. Prefer a matching profile; otherwise use a provider. Keep the default model and effort unless the task needs an override (`--model`, `--effort`).
+
+Never guess model names. List the exact `--model` values (and supported efforts) a provider accepts:
+
+```bash
+devspace agents models <provider>
+```
 
 ## Start work
 
-Give the subagent a self-contained brief with the objective, relevant paths, constraints, context it cannot infer, and the expected result. The subagent receives this brief and its profile instructions, not the parent conversation.
+Give the subagent a self-contained brief with the objective, relevant paths, constraints, context it cannot infer, and the expected result. It receives this brief (and its profile instructions), not your conversation.
 
 ```bash
 devspace agents run <profile-or-provider> "<brief>"
 devspace agents run <profile-or-provider> --model <model> --effort <effort> "<brief>"
 ```
 
-For read-only project inspection, explanation, research, or review, pass `--read-only` to `run` and to each read-only `continue` call. This selects read-only execution and the provider's configured `readOnlyDefaults` for model and effort. Explicit `--model` and `--effort` take precedence. Direct file reads do not invoke a subagent model.
+The command returns `<agent id="agt_..." status="running" turn="trn_..."/>` immediately. Keep the id for waiting, inspection, or follow-up. The agent keeps running if your command or session ends.
 
-Model and effort defaults are resolved for each turn. A `continue` without `--read-only` uses the normal target defaults, so a previous read-only turn does not carry its lighter effort into development. Repeat explicit model or effort options on follow-up turns when you want to keep those overrides.
+Add `--request-id <key>` when a retry is possible (a flaky network, a scheduled job). Running again with the same key, project, and arguments returns the existing agent instead of starting a duplicate; the key (letters, digits, `. _ : -`, up to 128 characters) becomes the agent id. The same key with a different brief is an `AGENT_CONFLICT` error.
+
+### Isolate writing agents
+
+Agents run in your checkout by default. When you start more than one agent that writes at the same time, or you are editing the same checkout yourself, add `--worktree` so each agent gets its own git worktree and branch instead of overwriting the others:
 
 ```bash
-devspace agents run codex --task-key audit-1 --work-item review-records --context-key backend/records/reviewer --read-only "Review the specified record transition and its adjacent tests"
+devspace agents run <profile-or-provider> --worktree "<brief>"
+devspace agents run <profile-or-provider> --worktree --branch <name> "<brief>"
 ```
 
-The command returns an `<agent id="agt_..." status="running"/>` receipt. Keep the DevSpace agent ID for inspection, waiting, or follow-up.
+Output then carries `worktree="<path>"` and `branch="<name>"`. The worktree starts from the committed `HEAD`; uncommitted changes in your checkout are not copied, so commit first if the agent needs them. `continue` reuses the same worktree. Nothing is merged or deleted for you: review with `git -C <worktree> diff` and `git log`, commit the agent's changes if it left them uncommitted, merge the branch, then `git worktree remove <worktree>`. Read-only agents do not need `--worktree`.
 
-## Wait or inspect
+### Write modes
 
-Use `wait` when work must finish before you proceed. One call can wait for several agents:
+`--write-mode` limits what the subagent may change:
+
+| Mode | Meaning |
+| --- | --- |
+| `read_only` | Reads and searches only. Use for review, research, and verification. |
+| `allowed` (default) | May edit files inside the project, sandboxed where the provider supports it. |
+| `full_access` | No sandbox. Use only when the user explicitly asks for it. |
+
+A follow-up can lower the mode but never raise it. Providers differ in what they can enforce; if one cannot honor a mode, the command fails with an error that says so. Subagents run with the local user's authority, so choose the narrowest mode that fits the task.
+
+## Wait
+
+When you need the result before continuing:
 
 ```bash
 devspace agents wait <id>
-devspace agents wait <id> <id> <id>
 devspace agents wait <id> <id> --timeout 60
 ```
 
-Without `--timeout`, the command waits until every named agent's current work finishes. A timeout returns one fragment per unique agent in first-seen order; unfinished work has `status="running" wait="timeout"`. Completed output is the element text. Failures include `code` and `retryable` attributes. The command does not stream partial results.
+Without `--timeout` it blocks until every named agent finishes. Many agent hosts cap how long one shell command may run, so always pass `--timeout` (60 to 120 seconds is safe) and call `wait` again while the agent is still running. Do not poll `show` when `wait` can express the dependency.
 
-Use `show` for an immediate snapshot. Do not poll it when `wait` can express the dependency.
+For a short task, start and wait in one command:
 
 ```bash
-devspace agents show <id>
-devspace agents ls
+devspace agents run <profile-or-provider> --wait --timeout 90 "<brief>"
 ```
 
-`ls` lists agents for the current project. Empty `targets` and `ls` results print nothing.
+On timeout the agent is not stopped; use the printed id to `wait` again.
 
-## Continue related work
+Completed output is the element text. Failures carry `code` and `retryable` attributes plus a `<cause>` when the provider explained itself. Unfinished work has `status="running" wait="timeout"`.
 
-Continue an agent when its existing provider context helps. Start another agent for unrelated work.
+### Exit codes
+
+`run --wait`, `continue --wait`, and `wait` exit with:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | completed |
+| 1 | command error: bad usage, unknown or unavailable target, workspace conflict, daemon failure |
+| 2 | the agent failed |
+| 3 | the agent was stopped |
+| 4 | the wait timed out; the agent is still running |
+
+With several ids the worst outcome wins: 2, then 3, then 4. Without `--wait`, `run` exits 0 once the agent has started.
+
+## Inspect
+
+```bash
+devspace agents show <id>      # immediate snapshot
+devspace agents ls             # agents for this project
+devspace agents events <id>    # what the current turn did: tool calls, messages, start and end
+```
+
+`events --follow` keeps printing until the turn ends. Use it when the user wants to watch progress, not as a substitute for `wait`. Empty `ls` results print nothing.
+
+## Continue or stop
+
+Continue an agent when its existing context helps; start a new one for unrelated work.
 
 ```bash
 devspace agents continue <id> --request-key phase-2 "<follow-up brief>"
@@ -99,7 +153,7 @@ No context warm-up/keepalive model calls. Resume preserves history, not a guaran
 
 ## Good uses
 
-- Review a change for correctness, security, or missing tests.
-- Investigate a bounded part of a codebase and report findings.
+- Review a change for correctness, security, or missing tests (`read_only`).
+- Investigate a bounded part of a codebase and report findings (`read_only`).
 - Implement one isolated change with clear acceptance criteria.
 - Run a focused verification pass after other work.

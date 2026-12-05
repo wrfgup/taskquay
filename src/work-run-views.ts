@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -72,7 +73,7 @@ export class WorkRunViews {
   constructor(private readonly ledger: WorkLedger) {}
 
   snapshot(runId: string, knownRevision?: string, expectedSourceHash?: string) {
-    return this.ledger.db.transaction(() => {
+    return transaction(this.ledger.db, () => {
       const run = this.ledger.run(runId);
       const count = (table: string) => (this.ledger.db.prepare(`select count(*) n from ${table} where run_id=?`).get(runId) as { n: number }).n;
       // Inspect bounded typed evidence, never arbitrary historical labels/text.
@@ -129,12 +130,12 @@ export class WorkRunViews {
         history: { action: "history", compatibility: { action: "get" } },
         usage: { action: "get", basis: "managed_executions_of_this_run_only", included: false },
       };
-    })();
+    });
   }
 
   history(runId: string, cursor?: string, limit = 50) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("History limit must be 1–100.");
-    return this.ledger.db.transaction(() => {
+    return transaction(this.ledger.db, () => {
       const run = this.ledger.run(runId);
       let position = { version: 1 as const, runId, revision: run.revision, operations: 0, turns: 0 };
       if (cursor) {
@@ -151,7 +152,7 @@ export class WorkRunViews {
           evidence: Buffer.byteLength(row.evidence) <= 2000 ? row.evidence : undefined,
           evidenceSha256: digest(row.evidence), evidenceBytes: Buffer.byteLength(row.evidence) }));
       const turns = (this.ledger.db.prepare("select * from console_executions where run_id=? order by rowid limit ? offset ?")
-        .all(runId, limit + 1, position.turns) as ExecutionRow[]).map((row) => ({ executionId: row.id, agentId: row.agent_id,
+        .all(runId, limit + 1, position.turns) as unknown as ExecutionRow[]).map((row) => ({ executionId: row.id, agentId: row.agent_id,
           providerTurnId: row.provider_turn_id, managedThreadId: row.managed_thread_id, status: row.status, ...executionUsage(row),
           boundary: row.boundary_reason, requestedModel: row.requested_model, requestedEffort: row.requested_effort,
           createdAt: row.created_at, finishedAt: row.finished_at }));
@@ -161,6 +162,6 @@ export class WorkRunViews {
         nextCursor: more ? Buffer.from(JSON.stringify({ ...position, operations: position.operations + Math.min(limit, operations.length),
           turns: position.turns + Math.min(limit, turns.length) })).toString("base64url") : null,
         consistency: "revision_bound_snapshot; restart on STALE_CURSOR", fullHistory: { action: "get" } };
-    })();
+    });
   }
 }

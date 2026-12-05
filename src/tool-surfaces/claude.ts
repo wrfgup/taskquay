@@ -81,6 +81,7 @@ function registerClaudeMutationTools(context: ToolRegistrationContext): void {
           response.content,
           startedAt,
         );
+
         return response;
       }
 
@@ -159,12 +160,14 @@ function registerClaudeMutationTools(context: ToolRegistrationContext): void {
           response.content,
           startedAt,
         );
+
         return response;
       }
 
       const stats = countDiffStats(
         response.details?.patch ?? response.details?.diff,
       );
+
       const editResultText = `Edited ${input.path} (+${stats.additions} -${stats.removals}).`;
       const editContent = [textBlock(editResultText)];
       logToolCall(config, {
@@ -222,6 +225,7 @@ function registerShellTool(context: ToolRegistrationContext): void {
       const workingDirectory = working_directory;
       const workRunId = work_run_id;
       const workspace = await workspaces.getWorkspace(workspaceId);
+
       const cwd = await workspaces.resolveWorkingDirectory(
         workspace,
         workingDirectory,
@@ -243,6 +247,7 @@ function registerShellTool(context: ToolRegistrationContext): void {
           response.content,
           startedAt,
         );
+
         return response;
       }
 

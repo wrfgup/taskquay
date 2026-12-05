@@ -1,3 +1,4 @@
+import { transaction } from "../db/sqlite.js";
 import * as z from "zod/v4";
 import { randomUUID } from "node:crypto";
 import { digest, WorkLedger, WorkFinishBlockedError, type WorkOrigin } from "../work-ledger.js";
@@ -142,13 +143,13 @@ export async function trackedWork<T>(stateDir: string, workRunId: string | undef
   try {
     ledger.requireScope(workRunId, scope.root, scope.workspaceId);
     const requestKey = `${kind}:${metadata?.requestKey ?? randomUUID()}`;
-    operationId = ledger.db.transaction(() => {
+    operationId = transaction(ledger.db, () => {
       if (metadata?.requestKey) {
         const previous = ledger.db.prepare("select id from console_operations where run_id=? and request_key=?").get(workRunId, requestKey) as { id: string } | undefined;
         if (previous) throw new Error(`RECORDED_OPERATION: ${previous.id}; use work_task get in this run. No mutation was replayed. A reused key cannot request new work.`);
       }
       return ledger.operation({ runId: workRunId, requestKey, kind, label: kind, status: "running" });
-    }).immediate();
+    }, "immediate");
     const result = await action(operationId);
     const failed = result !== null && typeof result === "object" && "isError" in result && result.isError === true;
     ledger.endOperation(operationId, failed ? "failed" : "completed", failed ? [{

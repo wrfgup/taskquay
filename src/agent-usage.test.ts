@@ -12,7 +12,7 @@ const totals = (input = 100, output = 20): TokenCounts => ({ inputTokens: input,
 function fixture(t: test.TestContext) {
   const root = mkdtempSync(join(tmpdir(), "devspace-usage-"));
   const store = new LocalAgentStore(root);
-  const agent = store.create({ workspaceRoot: root, provider: "codex", profileName: "codex" });
+  const agent = store.create({ workspaceRoot: root, providerInstanceId: "codex", driver: "codex", profileName: "codex" });
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
   const put = (event: Partial<AgentUsageObservation> = {}) => {
     const saved = store.recordUsageResult(agent.id, { threadId: "thread-1", turnId: "turn-1", newThread: true,

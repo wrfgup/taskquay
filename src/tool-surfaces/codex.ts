@@ -1,3 +1,4 @@
+import { optionalFields } from "../json-value.js";
 import * as z from "zod/v4";
 import { executionContractSchema } from "../execution-contract-schema.js";
 import { registerAgentTaskTool } from "./agent-task.js";
@@ -18,7 +19,6 @@ import {
   type ToolRegistrationContext,
 } from "./types.js";
 import {
-  contentText,
   resultOutputSchema,
   runLoggedToolOperation,
   textBlock,
@@ -59,7 +59,7 @@ function processResult(snapshot: ProcessSnapshot): string {
   return output + correlation + recovery + `\nSession ${snapshot.sessionId}; phase=${snapshot.phase}; terminalReplay=${snapshot.terminalReplay}; outputScope=${snapshot.outputScope}. Execution: ${JSON.stringify(snapshot.execution)}.`;
 }
 
-function processOutputSchema(): z.ZodRawShape {
+function processOutputSchema(): Parameters<typeof z.object>[0] {
   return resultOutputSchema({
     execution: executionContractSchema,
     phase: z.enum(["running", "root_exited_stdio_open", "closed"]),
@@ -82,6 +82,7 @@ function processToolResponse(snapshot: ProcessSnapshot) {
   if (page.nextOffset !== null) snapshot = { ...snapshot, output: page.text + "\n[Response byte budget reached; full output hash is in work_task get metadata.]", outputTruncated: true };
   const result = processResult(snapshot);
   const content = [textBlock(result)];
+
   return {
     content,
     structuredContent: {
@@ -158,6 +159,7 @@ function registerApplyPatchTool(context: ToolRegistrationContext): void {
             { argumentFingerprint: argumentFingerprint({ patch }), selectionCount: 0, requestKey });
         },
       );
+
       const paths = applied.files.map((file) => file.path).join(", ");
       const result = `Applied patch to ${applied.files.length} file(s): ${paths}`;
       const content = [textBlock(result)];
@@ -275,10 +277,12 @@ function registerCodexProcessTools(context: ToolRegistrationContext): void {
         startedAt,
         async () => {
           const workspace = await workspaces.getWorkspace(workspaceId);
+
           const cwd = await workspaces.resolveWorkingDirectory(
             workspace,
             workingDirectory,
           );
+
           return processSessions.start({
             workspaceId,
             command: cmd,
@@ -368,12 +372,14 @@ function registerCodexProcessTools(context: ToolRegistrationContext): void {
       const sessionId = session_id;
       const yieldTimeMs = yield_time_ms;
       const maxOutputTokens = max_output_tokens;
+
       const snapshot = await runLoggedToolOperation(
         config,
         { tool: "write_stdin", workspaceId },
         startedAt,
         async () => {
           await workspaces.getWorkspace(workspaceId);
+
           return processSessions.write({
             workspaceId,
             sessionId,
@@ -394,14 +400,16 @@ function registerCodexProcessTools(context: ToolRegistrationContext): void {
 
 export function processLogFields(result: ProcessSnapshot): Partial<ToolLogFields> {
   const success = result.running || (!result.signal && result.exitCode === 0);
+
   const termination = result.signal
     ? `Process terminated by signal ${result.signal}.`
     : `Process exited with code ${result.exitCode ?? "unknown"}.`;
+
   return {
     sessionId: result.sessionId,
     running: result.running,
     exitCode: result.exitCode,
     success,
-    ...(success ? {} : { error: termination }),
+    ...optionalFields(success ? undefined : { error: termination }),
   };
 }

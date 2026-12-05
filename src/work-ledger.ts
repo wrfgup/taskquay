@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { openDatabase, type DatabaseHandle } from "./db/client.js";
@@ -102,13 +103,13 @@ export class WorkLedger {
     if (!row) throw new Error("Project not found.");
     return row;
   }
-  projects(): ProjectRow[] { return this.db.prepare("select * from console_projects order by name, id").all() as ProjectRow[]; }
+  projects(): ProjectRow[] { return this.db.prepare("select * from console_projects order by name, id").all() as unknown as ProjectRow[]; }
 
   begin(input: { root: string; workspaceId?: string; workItemId: string; runKey: string; title: string; origin: WorkOrigin }): WorkRunRow {
     for (const key of [input.workItemId, input.runKey]) if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(key)) throw new Error("Invalid work identity.");
     const title = input.title.trim().slice(0, 200);
     if (!title) throw new Error("A work title is required.");
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const project = this.project(input.root);
       const itemId = `work_${digest([project.id, input.workItemId]).slice(0, 24)}`;
       const requestHash = digest([project.id, input.workItemId, input.runKey, title, input.workspaceId ?? null, input.origin]);
@@ -123,7 +124,7 @@ export class WorkLedger {
       this.db.prepare(`insert into console_work_runs(id,project_id,item_id,workspace_id,run_key,request_hash,origin,created_at)
         values(?,?,?,?,?,?,?,?)`).run(runId, project.id, itemId, input.workspaceId ?? null, input.runKey, requestHash, JSON.stringify(input.origin), now());
       return this.run(runId);
-    }).immediate();
+    }, "immediate");
   }
   run(runId: string): WorkRunRow {
     const row = this.db.prepare(`select r.*, i.title from console_work_runs r join console_work_items i on r.item_id=i.id where r.id=?`)
@@ -140,7 +141,7 @@ export class WorkLedger {
   touch(runId: string): void { this.db.prepare("update console_work_runs set revision=revision+1 where id=?").run(runId); }
 
   operation(input: { runId: string; requestKey: string; kind: string; label: string; status: string; evidence?: Evidence[] }): string {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const run = this.run(input.runId);
       if (run.status !== "running") throw new Error("Cannot add operations to a closed work run.");
       const evidence = validateEvidence(input.evidence ?? []);
@@ -157,7 +158,7 @@ export class WorkLedger {
         .run(operationId, input.runId, input.requestKey.slice(0, 160), input.kind.slice(0, 64), input.label.slice(0, 200),
           input.status, JSON.stringify(evidence), now(), active(input.status) ? null : now());
       this.touch(input.runId); return operationId;
-    }).immediate();
+    }, "immediate");
   }
   endOperation(operationId: string, status: "completed" | "failed", evidence: Evidence[] = []): void {
     const op = this.db.prepare("select run_id,status from console_operations where id=?").get(operationId) as { run_id: string; status: string } | undefined;
@@ -168,7 +169,7 @@ export class WorkLedger {
   }
 
   beginExecution(input: { runId: string; agentId: string; provider: string; model?: string; effort?: string }): string {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
     const run = this.run(input.runId);
     if (run.status !== "running") throw new Error("Work run has closed; begin a new run before invoking a provider.");
     this.assertAgentUsable(input.agentId);
@@ -176,7 +177,7 @@ export class WorkLedger {
     this.db.prepare(`insert into console_executions(id,run_id,agent_id,provider,status,requested_model,requested_effort,created_at)
       values(?,?,?,?,?,?,?,?)`).run(executionId, run.id, input.agentId, input.provider, "queued", input.model ?? null, input.effort ?? null, now());
     this.touch(run.id); return executionId;
-    }).immediate();
+    }, "immediate");
   }
   execution(executionId: string): ExecutionRow {
     const row = this.db.prepare("select * from console_executions where id=?").get(executionId) as ExecutionRow | undefined;
@@ -212,14 +213,14 @@ export class WorkLedger {
   }
 
   reconcileInterruptedExecutions(): number {
-    return this.db.transaction(() => {
-      const rows = this.db.prepare("select * from console_executions where status in ('starting','queued','running')").all() as ExecutionRow[];
+    return transaction(this.db, () => {
+      const rows = this.db.prepare("select * from console_executions where status in ('starting','queued','running')").all() as unknown as ExecutionRow[];
       for (const row of rows) {
         this.db.prepare("update console_executions set status='reconciliation_required',finished_at=? where id=?").run(now(), row.id);
         this.db.prepare("update console_work_runs set status='reconciliation_required',revision=revision+1 where id=?").run(row.run_id);
       }
       return rows.length;
-    }).immediate();
+    }, "immediate");
   }
   assertAgentUsable(agentId: string): void {
     const locked = this.db.prepare("select archive_state from console_threads where agent_id=? and archive_state != 'active'").get(agentId);
@@ -227,7 +228,7 @@ export class WorkLedger {
   }
 
   attachThread(executionId: string, observation: ProviderThreadObservation): string {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const execution = this.execution(executionId); const run = this.run(execution.run_id);
       const threadKey = `thr_${digest([observation.instanceId, observation.threadId]).slice(0, 32)}`;
       const found = this.db.prepare("select * from console_threads where id=?").get(threadKey) as ManagedThreadRow | undefined;
@@ -243,7 +244,7 @@ export class WorkLedger {
           observation.createdHere ? 1 : 0, observation.identityVerified ? 1 : 0, run.origin,
           observation.title ?? this.sessionTitle(run.id, execution.agent_id), observation.createdHere ? 0 : 1, now(), now());
       const prior = this.db.prepare("select * from console_executions where managed_thread_id=? and id!=? order by rowid desc")
-        .all(threadKey, executionId) as ExecutionRow[];
+        .all(threadKey, executionId) as unknown as ExecutionRow[];
       const knownIds = new Set(prior.flatMap((row) => row.provider_turn_id ? [row.provider_turn_id] : []));
       const ids = observation.priorTurnIds;
       const cleanHistory = ids !== null && observation.priorTurnsClosed &&
@@ -259,7 +260,7 @@ export class WorkLedger {
       this.db.prepare("update console_executions set managed_thread_id=?,baseline=?,boundary_reason=? where id=?")
         .run(threadKey, baseline ? JSON.stringify(baseline) : null, reason, executionId);
       this.touch(run.id); return threadKey;
-    }).immediate();
+    }, "immediate");
   }
   sessionTitle(runId: string, agentId: string): string {
     const run = this.run(runId); const project = this.getProject(run.project_id);
@@ -296,7 +297,7 @@ export class WorkLedger {
     this.touch(row.run_id);
   }
   usage(executionId: string, observation: AgentUsageObservation): void {
-    this.db.transaction(() => {
+    transaction(this.db, () => {
       const execution = this.execution(executionId);
       if (!execution.managed_thread_id || execution.provider_turn_id !== observation.turnId) return;
       const thread = this.thread(execution.managed_thread_id);
@@ -322,7 +323,7 @@ export class WorkLedger {
       if (previous) {
         const followers = this.db.prepare(`select * from console_executions where managed_thread_id=? and id!=?
           and baseline=? and boundary_reason='continuous_managed_history'`)
-          .all(execution.managed_thread_id, executionId, JSON.stringify(previous)) as ExecutionRow[];
+          .all(execution.managed_thread_id, executionId, JSON.stringify(previous)) as unknown as ExecutionRow[];
         for (const follower of followers) {
           const cumulative = follower.cumulative ? JSON.parse(follower.cumulative) as TokenCounts : null;
           let corrected: TokenCounts | null = null;
@@ -335,7 +336,7 @@ export class WorkLedger {
           this.touch(follower.run_id);
         }
       }
-    }).immediate();
+    }, "immediate");
   }
   providerFinished(executionId: string): void {
     const row = this.execution(executionId);
@@ -352,7 +353,7 @@ export class WorkLedger {
   }
 
   executions(runId: string): ExecutionRow[] {
-    return this.db.prepare("select * from console_executions where run_id=? order by rowid").all(runId) as ExecutionRow[];
+    return this.db.prepare("select * from console_executions where run_id=? order by rowid").all(runId) as unknown as ExecutionRow[];
   }
   receipt(runId: string) {
     const run = this.run(runId); const executions = this.executions(runId);
@@ -373,7 +374,7 @@ export class WorkLedger {
   }
   finish(runId: string, input: { status: "completed" | "failed" | "cancelled"; acceptance: "passed" | "failed" | "not_applicable";
     summary: string; evidence: Evidence[] }): ReturnType<WorkLedger["receipt"]> {
-    return this.db.transaction(() => {
+    return transaction(this.db, () => {
       const run = this.run(runId);
       const evidence = validateEvidence(input.evidence);
       if (input.acceptance === "passed" && !evidence.some((entry) => entry.outcome === "passed")) throw new Error("Passing acceptance requires explicit evidence, not just a model final response.");
@@ -406,7 +407,7 @@ export class WorkLedger {
       this.db.prepare("update console_work_runs set status=?,acceptance=?,summary=?,evidence=?,finished_at=?,revision=revision+1 where id=?")
         .run(input.status, input.acceptance, input.summary.slice(0, 4000), JSON.stringify(evidence), now(), runId);
       return this.receipt(runId);
-    }).immediate();
+    }, "immediate");
   }
 
   thread(threadKey: string): ManagedThreadRow {
@@ -416,10 +417,10 @@ export class WorkLedger {
   }
   threadRuns(threadKey: string): WorkRunRow[] {
     return this.db.prepare(`select distinct r.* from console_work_runs r join console_executions e on e.run_id=r.id where e.managed_thread_id=?`)
-      .all(threadKey) as WorkRunRow[];
+      .all(threadKey) as unknown as WorkRunRow[];
   }
   threads(projectId: string): ManagedThreadRow[] {
-    return this.db.prepare("select * from console_threads where project_id=? order by updated_at desc,id").all(projectId) as ManagedThreadRow[];
+    return this.db.prepare("select * from console_threads where project_id=? order by updated_at desc,id").all(projectId) as unknown as ManagedThreadRow[];
   }
   expectedTurnIds(threadKey: string): string[] {
     return (this.db.prepare("select provider_turn_id as id from console_executions where managed_thread_id=? and provider_turn_id is not null").all(threadKey) as { id: string }[]).map((row) => row.id);
@@ -435,7 +436,7 @@ export class WorkLedger {
       where r.project_id=? and (?='' or r.status=?) and (?='' or r.created_at>=?)
       and (?='' or json_extract(r.origin,'$.entryPoint')=?) order by r.created_at desc,r.id limit ? offset ?`)
       .all(projectId, options.status ?? "", options.status ?? "", options.after ?? "", options.after ?? "",
-        options.source ?? "", options.source ?? "", limit + 1, offset) as WorkRunRow[];
+        options.source ?? "", options.source ?? "", limit + 1, offset) as unknown as WorkRunRow[];
     return { entries: rows.slice(0, limit).map((row) => ({ ...this.receipt(row.id), createdAt: row.created_at })),
       nextOffset: rows.length > limit ? offset + limit : null };
   }
@@ -449,7 +450,7 @@ export class WorkLedger {
   }
   projectUsage(projectId: string, after = "") {
     const rows = this.db.prepare(`select e.* from console_executions e join console_work_runs r on r.id=e.run_id where r.project_id=? and r.created_at>=?`)
-      .all(projectId, after) as ExecutionRow[];
+      .all(projectId, after) as unknown as ExecutionRow[];
     const runs = this.db.prepare("select id,status,acceptance from console_work_runs where project_id=? and created_at>=?").all(projectId, after) as { id: string; status: string; acceptance: string }[];
     const missing = new Set(rows.filter((row) => row.provider === "codex" && ["unavailable", "partial"].includes(executionUsage(row).usageStatus)).map((row) => row.run_id));
     return { ...summarizeExecutions(rows), taskCount: runs.length,
@@ -462,7 +463,7 @@ export class WorkLedger {
   /** Imports association only: historical provider IDs are not proof of exclusive ownership. */
   importLegacy(root: string): void {
     const project = this.project(root);
-    const records = this.db.prepare(`select id,workspace_root,workspace_id,provider_session_id,provider,created_at from local_agent_sessions
+    const records = this.db.prepare(`select id,workspace_root,workspace_id,provider_session_id,driver as provider,created_at from local_agent_sessions
       where ${process.platform === "win32" ? "lower(workspace_root)=lower(?)" : "workspace_root=?"} and status in ('idle','error','stopped')`)
       .all(root) as { id: string; workspace_root: string; workspace_id: string | null; provider_session_id: string | null; provider: string; created_at: string }[];
     for (const record of records) {

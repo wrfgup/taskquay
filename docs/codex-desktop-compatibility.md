@@ -1,6 +1,6 @@
 # Codex Desktop 协议兼容性
 
-DevSpace 的项目适配器明确支持已核验的 Codex CLI 版本，而不是将所有更高版本无条件放行。当前支持 `0.163.0-alpha.10.2`、`0.159.2`、`0.153.4`、`0.154.0-alpha.6.2`、`0.155.0-alpha.9.2`。
+DevSpace 的项目适配器明确支持已核验的 Codex CLI 版本，而不是将所有更高版本无条件放行。当前支持 `0.167.0-alpha.3.2`、`0.163.0-alpha.10.2`、`0.159.2`、`0.153.4`、`0.154.0-alpha.6.2`、`0.155.0-alpha.9.2`。
 
 2026-10-01 从 Windows Desktop `26.928.2636.0` 实际内置的 `codex-cli 0.159.2` 生成实验协议。`.local/codex-0159-compat/schema` 中的 12 份项目请求/响应定义通过增强后的离线检查：初始化、项目列表/创建/读取、线程读取/归属更新/命名。请求检查使用适配器发送的代表性 payload；响应检查保留对所消费关键字段的结构核验。
 
@@ -65,3 +65,5 @@ pnpm exec tsx scripts/test-with-receipt.ts src/codex-project-schema.test.ts src/
 从该 binary 重新生成 experimental schema，运行 `scripts/verify-codex-project-schema.ts` 的 12 份定义检查全部通过，摘要保存在 `.local/codex-0163-20261018/schema/devspace-project-compatibility.json`。仅将这个准确版本加入已核验列表；邻近未知版本及含额外输出的版本探针仍拒绝。沿用上文七个测试文件的验证命令：42 pass、0 fail、0 skip；收据为 `releases/test-receipts/2026-10-18T04-12-09-920Z-6f423a46-69f8-49a8-8d55-4e8e627f6ff0.json`。类型检查和构建通过。
 
 确认无活动执行后，备份并部署唯一变化的编译模块 `dist/codex-projects.js`，重载服务，健康检查 HTTP 200。随后通过真实 MCP 连接调用原生 `agent_task`，agent `agt_51250451`、provider thread `01a14d37-2bef-7301-9d5f-8f4ccea75d78` 返回 `CODEX_SUBAGENT_OK_20261018`，终态 `completed`，provider turn 为 `01a14d37-449a-7fc2-b15e-6f8bc6725f2e`。本次是最小只读推理验收，不验证任意工程写入或 GUI 操作。唯一受管执行用量完整：input=13,850、output=14、total=13,864；缓存输入9,856已包含在输入中。
+
+2026-12-05 合并 DevSpace 1.1.1 时，用本机 Codex `0.167.0-alpha.3.2` 生成的实验 schema 验证了适配器使用的 12 份定义，将该版本加入兼容列表。

@@ -1,5 +1,5 @@
+import { openSqlite, transaction } from "../src/db/sqlite.js";
 /** Read-only metadata for one observed parent run's exact persisted conversation. */
-import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -8,10 +8,10 @@ import { loadConfig } from "../src/config.js";
 const anchor = process.argv[2];
 if (!/^run_[a-f0-9]{32}$/.test(anchor ?? "")) throw new Error("Provide an explicitly observed parent workRunId.");
 const config = loadConfig();
-const db = new Database(join(config.stateDir, "devspace.sqlite"), { readonly: true, fileMustExist: true });
+const db = openSqlite(join(config.stateDir, "devspace.sqlite"), { readOnly: true });
 let result: Record<string, unknown>;
 try {
-  result = db.transaction(() => {
+  result = transaction(db, () => {
     const row = db.prepare("select origin from console_work_runs where id=?").get(anchor) as { origin: string } | undefined;
     if (!row) throw new Error("Observed parent run is unavailable.");
     const origin = JSON.parse(row.origin) as { conversationHash?: string; entryPoint?: string };
@@ -57,7 +57,7 @@ try {
       usage:{completeness:unavailableExecutions?'partial':'complete',unavailableExecutions,knownManagedDeltaTokens:knownDeltaTokens,notAccountBilling:true,notHostTokens:true},
       scopeNotes:["exact observed parent conversation only; worker-created child conversations are not implicitly linked","recorded operation durations may overlap and are not total wall-clock time","discovery/observe calls without a ledger operation are not counted","no raw prompts, responses, thoughts, environment or credential fields read"],
       providerInvoked:false,ledgerModified:false };
-  })();
+  });
 } finally { db.close(); }
 const directory=join(process.cwd(),"releases","trajectory-audit-20260907");
 mkdirSync(directory,{recursive:true,mode:0o700});

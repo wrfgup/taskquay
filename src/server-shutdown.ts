@@ -1,5 +1,7 @@
 export interface ClosableHttpServer {
   close(callback: (error?: Error) => void): void;
+  closeIdleConnections?(): void;
+  closeAllConnections?(): void;
 }
 
 export async function shutdownHttpServer(
@@ -15,12 +17,15 @@ export async function shutdownHttpServer(
     });
   }).then(() => undefined, (error: unknown) => ({ error }));
 
+  httpServer.closeIdleConnections?.();
   const waiting = setInterval(() => report("server_shutdown_waiting"), 10_000);
   waiting.unref();
   try {
     report("server_application_close_started");
     await closeApplication();
     report("server_application_closed");
+    httpServer.closeIdleConnections?.();
+    httpServer.closeAllConnections?.();
     const httpResult = await httpClosed;
     if (httpResult) throw httpResult.error;
     report("server_shutdown_completed");

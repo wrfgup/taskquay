@@ -1,7 +1,7 @@
-import type Database from "better-sqlite3";
+import type { SqliteDatabase } from "./db/sqlite.js";
 
 /** Additive application state only; never edits the provider's own databases. */
-export function migrateProjectConsole(db: Database.Database): void {
+export function migrateProjectConsole(db: SqliteDatabase): void {
   db.exec(`
     create table console_projects (
       id text primary key, root text not null unique, name text not null, created_at text not null

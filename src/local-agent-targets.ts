@@ -1,98 +1,108 @@
-import {
-  isLocalAgentProvider,
-  LOCAL_AGENT_PROVIDERS,
-  type LocalAgentProfile,
-  type LocalAgentProvider,
-} from "./local-agent-profiles.js";
+import { optionalFields } from "./json-value.js";
+import type { LocalAgentProfile } from "./local-agent-profiles.js";
+import type { LocalAgentProviderInstanceId } from "./local-agent-provider.js";
 import type { SubagentProviderConfig } from "./local-agent-config.js";
-
-export interface ParsedLocalAgentRunArgs {
-  target: string;
-  prompt: string;
-  model?: string;
-  effort?: string;
-  writeMode?: "read_only";
-  taskKey?: string;
-  workItemId?: string;
-  contextKey?: string;
-  freshContext?: boolean;
-  requestKey?: string;
-}
+import { validateAgentId } from "./local-agent-id.js";
+import type { LocalAgentWriteMode } from "./local-agent-runtime.js";
 
 export interface ParsedLocalAgentContinueArgs {
   agentId: string;
   prompt: string;
   model?: string;
   effort?: string;
-  writeMode?: "read_only";
+
   requestKey?: string;
+  writeMode?: LocalAgentWriteMode;
+  wait: boolean;
+  timeoutMs?: number;
+}
+
+export interface ParsedLocalAgentRunArgs extends Omit<ParsedLocalAgentContinueArgs, "agentId"> {
+  target: string;
+  taskKey?: string;
+  workItemId?: string;
+  contextKey?: string;
+  freshContext?: boolean;
+  /** Caller-supplied idempotency key; becomes the agent id. */
+  requestId?: string;
+  /** `--worktree [--branch <name>]`: run in a new git worktree instead of the current checkout. */
+  worktree?: { branch?: string };
 }
 
 export type LocalAgentTarget =
   | {
       kind: "profile";
       name: string;
-      provider: LocalAgentProvider;
+      provider: LocalAgentProviderInstanceId;
       model?: string;
       effort?: string;
       profile: LocalAgentProfile;
     }
   | {
       kind: "provider";
-      name: LocalAgentProvider;
-      provider: LocalAgentProvider;
+      name: LocalAgentProviderInstanceId;
+      provider: LocalAgentProviderInstanceId;
       model?: string;
       effort?: string;
     };
 
+const WRITE_MODES: readonly LocalAgentWriteMode[] = ["read_only", "allowed", "full_access"];
+const VALUE_OPTIONS = ["--model", "--effort", "--write-mode", "--request-id", "--branch", "--timeout"] as const;
+const RUN_ONLY_OPTIONS: readonly string[] = ["--request-id", "--branch"];
+
+type ValueOption = typeof VALUE_OPTIONS[number];
+
 export function parseLocalAgentRunArgs(args: string[]): ParsedLocalAgentRunArgs {
-  const parsed = parseAgentPromptArgs(
+  return parseAgentPromptArgs(
     args,
-    'Usage: devspace agents run <profile-or-provider> [--task-key <key>] [--read-only] [--model <model>] [--effort <level>] "<prompt>"',
+    'Usage: devspace agents run <profile-or-provider> [--model <model>] [--effort <level>] [--write-mode <read_only|allowed|full_access>] [--request-id <key>] [--worktree [--branch <name>]] [--wait [--timeout <seconds>]] "<prompt>"',
+    true,
   );
-  if (parsed.requestKey) throw new Error("--request-key is for continue; use --task-key for an initial run.");
-  return parsed;
 }
 
 export function parseLocalAgentContinueArgs(args: string[]): ParsedLocalAgentContinueArgs {
-  const parsed = parseAgentPromptArgs(
+  const { target, requestId: _requestId, ...parsed } = parseAgentPromptArgs(
     args,
-    'Usage: devspace agents continue <id> [--read-only] [--model <model>] [--effort <level>] "<prompt>"',
+    'Usage: devspace agents continue <id> [--model <model>] [--effort <level>] [--write-mode <read_only|allowed|full_access>] [--wait [--timeout <seconds>]] "<prompt>"',
+    false,
   );
-  if (parsed.taskKey) throw new Error("--task-key is for an initial run; continue already identifies the existing agent.");
-  if (parsed.workItemId || parsed.contextKey || parsed.freshContext) throw new Error("Session affinity is selected by run; continue already identifies a session.");
-  return { agentId: parsed.target, prompt: parsed.prompt, model: parsed.model, effort: parsed.effort,
-    ...(parsed.requestKey ? { requestKey: parsed.requestKey } : {}), ...(parsed.writeMode ? { writeMode: parsed.writeMode } : {}) };
+
+  return { agentId: target, ...parsed };
 }
 
 function parseAgentPromptArgs(
   args: string[],
   usage: string,
+  isRun: boolean,
 ): ParsedLocalAgentRunArgs {
   const [target, ...rest] = args;
+
   if (!target) {
     throw new Error(usage);
   }
 
-  let model: string | undefined;
-  let effort: string | undefined;
-  let writeMode: "read_only" | undefined;
+  const values: Partial<Record<ValueOption, string>> = {};
+  let wait = false;
+  let worktree = false;
   let taskKey: string | undefined;
   const context: Pick<ParsedLocalAgentRunArgs, "workItemId" | "contextKey" | "freshContext" | "requestKey"> = {};
   const promptParts: string[] = [];
   let optionsEnded = false;
+
   for (let index = 0; index < rest.length; index += 1) {
-    const part = rest[index];
+    const part = rest[index]!;
+
     if (!optionsEnded && part === "--") {
       optionsEnded = true;
       continue;
     }
-    if (optionsEnded) {
-      promptParts.push(part ?? "");
+
+    if (optionsEnded || !part.startsWith("-")) {
+      promptParts.push(part);
       continue;
     }
     if (part === "--read-only") {
-      writeMode = "read_only";
+      values["--write-mode"] = "read_only";
       continue;
     }
     if (part === "--fresh-context") { context.freshContext = true; continue; }
@@ -104,51 +114,90 @@ function parseAgentPromptArgs(
       context[contextOptions[contextOption]] = value;
       continue;
     }
-    if (part === "--task-key" || part?.startsWith("--task-key=")) {
+    if (part === "--task-key" || part.startsWith("--task-key=")) {
+      if (!isRun) throw unknownOptionError(part);
       taskKey = parseOptionValue(part === "--task-key" ? rest[++index] : part.slice("--task-key=".length), "--task-key");
       if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(taskKey)) throw new Error("Invalid task key.");
       continue;
     }
-    if (part === "--model") {
-      const value = parseOptionValue(rest[index + 1], "--model");
-      model = value;
+
+    if (part === "--wait") {
+      wait = true;
+      continue;
+    }
+
+    if (isRun && part === "--worktree") {
+      worktree = true;
+      continue;
+    }
+
+    const option = VALUE_OPTIONS.find((name) => part === name || part.startsWith(`${name}=`));
+
+    if (!option || (!isRun && RUN_ONLY_OPTIONS.includes(option))) throw unknownOptionError(part);
+
+    if (part === option) {
+      values[option] = parseOptionValue(rest[index + 1], option);
       index += 1;
-      continue;
+    } else {
+      values[option] = parseOptionValue(part.slice(option.length + 1), option);
     }
-    if (part?.startsWith("--model=")) {
-      const value = parseOptionValue(part.slice("--model=".length), "--model");
-      model = value;
-      continue;
-    }
-    if (part === "--effort") {
-      const value = parseOptionValue(rest[index + 1], "--effort");
-      effort = value;
-      index += 1;
-      continue;
-    }
-    if (part?.startsWith("--effort=")) {
-      const value = parseOptionValue(part.slice("--effort=".length), "--effort");
-      effort = value;
-      continue;
-    }
-    if (part?.startsWith("-")) {
-      throw unknownOptionError(part);
-    }
-    promptParts.push(part ?? "");
   }
 
   const prompt = promptParts.join(" ").trim();
+
   if (!prompt) {
     throw new Error(usage);
   }
 
-  return { target, prompt, model, effort, ...context, ...(writeMode ? { writeMode } : {}), ...(taskKey ? { taskKey } : {}) };
+  if (values["--timeout"] !== undefined && !wait) throw new Error("--timeout requires --wait.");
+
+  if (values["--branch"] !== undefined && !worktree) throw new Error("--branch requires --worktree.");
+
+  return {
+    target,
+    prompt,
+    ...context,
+    ...optionalFields(taskKey ? { taskKey } : undefined),
+    model: values["--model"],
+    effort: values["--effort"],
+    writeMode: parseWriteMode(values["--write-mode"]),
+    requestId: values["--request-id"] === undefined ? undefined : validateAgentId(values["--request-id"], "Request id"),
+    ...optionalFields(worktree ? { worktree: { branch: values["--branch"] } } : undefined),
+    wait,
+    timeoutMs: values["--timeout"] === undefined ? undefined : parseAgentWaitTimeout(values["--timeout"]),
+  };
+}
+
+function parseWriteMode(value: string | undefined): LocalAgentWriteMode | undefined {
+  if (value === undefined) return undefined;
+  const mode = WRITE_MODES.find((candidate) => candidate === value);
+
+  if (!mode) throw new Error(`Invalid --write-mode ${value}. Use ${WRITE_MODES.join(", ")}.`);
+
+  return mode;
+}
+
+export function parseAgentWaitTimeout(value: string | undefined): number {
+  if (!value || !/^\d+$/.test(value)) {
+    throw new Error("Agent wait timeout must be a non-negative integer number of seconds.");
+  }
+
+  const timeoutMs = Number(value) * 1_000;
+
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs > 2_147_483_647) {
+    throw new Error("Agent wait timeout is too large.");
+  }
+
+  return timeoutMs;
 }
 
 function parseOptionValue(value: string | undefined, option: string): string {
   const trimmed = value?.trim();
+
   if (!trimmed) throw new Error(`Missing value for ${option}.`);
+
   if (trimmed.startsWith("-")) throw unknownOptionError(trimmed);
+
   return trimmed;
 }
 
@@ -164,8 +213,10 @@ export function resolveLocalAgentTarget(
   providerConfigs: readonly SubagentProviderConfig[] = [],
 ): LocalAgentTarget | undefined {
   const profile = profiles.find((candidate) => candidate.name === target);
+
   if (profile) {
     const providerConfig = providerConfigs.find((entry) => entry.id === profile.provider);
+
     return {
       kind: "profile",
       name: profile.name,
@@ -176,8 +227,9 @@ export function resolveLocalAgentTarget(
     };
   }
 
-  if (isLocalAgentProvider(target)) {
-    const providerConfig = providerConfigs.find((entry) => entry.id === target);
+  const providerConfig = providerConfigs.find((entry) => entry.id === target);
+
+  if (providerConfig) {
     return {
       kind: "provider",
       name: target,

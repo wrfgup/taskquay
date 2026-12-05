@@ -26,7 +26,7 @@ writeDevspaceConfig({ ...defaults, storage: { ...defaults.storage, stateDir }, t
   subagents: { enabled: false, instructions: "on-demand", providers: [] } }, env);
 const config = loadConfig(env), store = new SqliteWorkspaceStore(stateDir), registry = new WorkspaceRegistry(config, store);
 const processes = new ProcessSessionManager({ stateDir });
-const server = createMcpServer(config, registry, createReviewCheckpointManager(), processes, () => [], [], undefined,
+const server = createMcpServer(config, "codex", registry, createReviewCheckpointManager(), processes, () => [], [], undefined, undefined,
   async (roots: string[]) => ({ protocol: "fixture", status: "persisted_registration", roots, createdDirectories: [], projectId: "fixture", uiStatus: "unverified" }));
 const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
 const app = express(); app.use(express.json()); app.all("/mcp", async (req, res) => { await transport.handleRequest(req, res, req.body); });
@@ -44,7 +44,7 @@ try {
   assert(openTool.outputSchema?.properties?.execution);
   const instructions = client.getInstructions() ?? "";
   assert.match(instructions, /only when exposed by your host schema/);
-  const oldOpen = structuredClone(openTool.inputSchema); delete oldOpen.properties!.createDirectory;
+  const oldOpen = structuredClone(openTool.inputSchema); delete oldOpen.properties!.create_directory;
   const workTool = tools.find((x) => x.name === "work_task")!;
   const oldWork = structuredClone(workTool.inputSchema);
   (oldWork.properties!.action as { enum: string[] }).enum = ["begin", "record", "finish", "get", "list"];
@@ -56,41 +56,41 @@ try {
     return call(name, args);
   };
   const data = (r: Awaited<ReturnType<typeof call>>): any => r.structuredContent ?? JSON.parse((r.content as { text: string }[])[0]!.text);
-  assert.throws(() => oldHostCall("open_workspace", { path: project, createDirectory: true }), /Old host cannot send/);
-  assert.throws(() => oldHostCall("work_task", { workspaceId: "fixture", action: "snapshot" }));
+  assert.throws(() => oldHostCall("open_workspace", { path: project, create_directory: true }), /Old host cannot send/);
+  assert.throws(() => oldHostCall("work_task", { workspace_id: "fixture", action: "snapshot" }));
   const missing = await oldHostCall("open_workspace", { path: join(root, "missing") });
-  assert(missing.isError); assert.match(JSON.stringify(missing.content), /host exposes createDirectory/);
-  checks.push("old open schema without createDirectory: actionable conditional error, no creation");
+  assert(missing.isError); assert.match(JSON.stringify(missing.content), /host exposes create_directory/);
+  checks.push("old open schema without create_directory: actionable conditional error, no creation");
   const opened = data(await oldHostCall("open_workspace", { path: project }));
   const reused = data(await oldHostCall("open_workspace", { path: project }));
-  assert.equal(opened.workspaceId, reused.workspaceId); assert.deepEqual(opened.execution, reused.execution);
+  assert.equal(opened.workspace_id, reused.workspace_id); assert.deepEqual(opened.execution, reused.execution);
   assert.equal(opened.execution.platform, process.platform);
   checks.push("initial and reused open_workspace execution contract");
-  const ws = opened.workspaceId;
-  const begun = data(await oldHostCall("work_task", { workspaceId: ws, action: "begin", workItemId: "smoke", runKey: "once", title: "Isolated smoke" }));
+  const ws = opened.workspace_id;
+  const begun = data(await oldHostCall("work_task", { workspace_id: ws, action: "begin", work_item_id: "smoke", run_key: "once", title: "Isolated smoke" }));
   const workRunId = begun.workRunId;
-  const started = data(await call("exec_command", { workspaceId: ws, workRunId, cmd: `"${process.execPath}" -e "setTimeout(()=>console.log('smoke-once'),150)"`, tty: true, yieldTimeMs: 0 }));
+  const started = data(await call("exec_command", { workspace_id: ws, work_run_id: workRunId, cmd: `"${process.execPath}" -e "setTimeout(()=>console.log('smoke-once'),150)"`, tty: true, yield_time_ms: 0 }));
   assert.equal(started.running, true); assert.equal(started.execution.transport, process.platform === "win32" ? "pipe" : "pty");
   let terminal = started;
-  for (let i = 0; terminal.running && i < 10; i++) terminal = data(await call("write_stdin", { workspaceId: ws, sessionId: started.sessionId, yieldTimeMs: 1000 }));
-  assert.equal(terminal.running, false); assert.equal(terminal.exitCode, 0);
+  for (let i = 0; terminal.running && i < 10; i++) terminal = data(await call("write_stdin", { workspace_id: ws, session_id: started.session_id, yield_time_ms: 1000 }));
+  assert.equal(terminal.running, false); assert.equal(terminal.exit_code, 0);
   const ledger = new WorkLedger(stateDir);
   try {
     const revision = ledger.requireScope(workRunId, project, ws).revision;
-    for (let i = 0; i < 2; i++) assert.deepEqual(data(await call("write_stdin", { workspaceId: ws, sessionId: started.sessionId })),
-      { ...terminal, terminalReplay: true, result: terminal.result.replace("terminalReplay=false", "terminalReplay=true") });
+    for (let i = 0; i < 2; i++) assert.deepEqual(data(await call("write_stdin", { workspace_id: ws, session_id: started.session_id })),
+      { ...terminal, terminal_replay: true, result: terminal.result.replace("terminalReplay=false", "terminalReplay=true") });
     assert.equal(ledger.requireScope(workRunId, project, ws).revision, revision);
     assert.equal(processes.executionCoordinator.inspect(project).length, 0);
     checks.push("command once, terminal poll twice, unchanged ledger revision, released claims");
-    const fail = data(await call("exec_command", { workspaceId: ws, workRunId, cmd: `"${process.execPath}" -e "process.exit(7)"`, yieldTimeMs: 2000 }));
-    assert.equal(fail.exitCode, 7); assert.equal(fail.running, false);
+    const fail = data(await call("exec_command", { workspace_id: ws, work_run_id: workRunId, cmd: `"${process.execPath}" -e "process.exit(7)"`, yield_time_ms: 2000 }));
+    assert.equal(fail.exit_code, 7); assert.equal(fail.running, false);
     const foreign = data(await call("open_workspace", { path: other }));
-    assert((await call("write_stdin", { workspaceId: foreign.workspaceId, sessionId: fail.sessionId })).isError);
-    assert((await call("exec_command", { workspaceId: foreign.workspaceId, workRunId, cmd: "echo must-not-execute" })).isError);
+    assert((await call("write_stdin", { workspace_id: foreign.workspace_id, session_id: fail.session_id })).isError);
+    assert((await call("exec_command", { workspace_id: foreign.workspace_id, work_run_id: workRunId, cmd: "echo must-not-execute" })).isError);
     checks.push("exit 7 negative case and workspace/session/run scope rejection");
-    const observed = data(await oldHostCall("work_task", { workspaceId: ws, workRunId, action: "get" })); assert(observed);
+    const observed = data(await oldHostCall("work_task", { workspace_id: ws, work_run_id: workRunId, action: "get" })); assert(observed);
     checks.push("old work schema get fallback; no snapshot/history sent");
-    const finished = data(await oldHostCall("work_task", { workspaceId: ws, workRunId, action: "finish", status: "completed", acceptance: "passed", summary: "Positive and negative smoke assertions passed", evidence: [{ label: "Smoke", reference: "fixture://assertions", outcome: "passed" }] }));
+    const finished = data(await oldHostCall("work_task", { workspace_id: ws, work_run_id: workRunId, action: "finish", status: "completed", acceptance: "passed", summary: "Positive and negative smoke assertions passed", evidence: [{ label: "Smoke", reference: "fixture://assertions", outcome: "passed" }] }));
     assert.equal(finished.acceptanceStatus, "passed"); assert.equal(finished.usageStatus, "not_used");
     assert.equal(ledger.db.prepare("select count(*) as n from console_executions").get().n, 0);
     assert.equal(ledger.db.prepare("select count(*) as n from console_operations").get().n, 2);

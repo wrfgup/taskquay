@@ -210,7 +210,7 @@ Prefer focused changes, deterministic fixtures, and tests through the actual man
 | [Host workflow](docs/chatgpt-coding-workflow.md) | Workspaces, tools, review and task receipts. |
 | [Configuration](docs/configuration.md) | Provider, concurrency, roots and console options. |
 | [Console](docs/project-console.md) | Origins, accounting, acceptance and archive safeguards. |
-| [Security](docs/security.md) | Authority and deployment boundaries. |
+| [Security](website/docs/concepts/security.mdx) | Authority and deployment boundaries. |
 | [Third-party notices](THIRD_PARTY_NOTICES.md) | Dependency and branding caveats. |
 
 ## License and upstream credit

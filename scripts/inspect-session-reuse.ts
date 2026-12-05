@@ -1,12 +1,12 @@
+import { openSqlite, transaction } from "../src/db/sqlite.js";
 /** Read-only identity diagnostics for an explicitly observed work-run suffix. No prose or provider/config contents. */
-import Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 const [path, suffix] = process.argv.slice(2);
 if (!path || !/^[a-f0-9]{6}$/.test(suffix ?? "")) throw new Error("Provide explicit database path and observed six-hex run suffix.");
 const hash = (value: unknown) => value === null || value === undefined ? null : createHash("sha256").update(String(value)).digest("hex").slice(0, 24);
-const db = new Database(path, { readonly: true, fileMustExist: true });
+const db = openSqlite(path, { readOnly: true });
 try {
-  const result = db.transaction(() => {
+  const result = transaction(db, () => {
     const runs = db.prepare("select id,project_id,workspace_id,created_at,finished_at from console_work_runs where substr(id,-6)=? limit 2").all(suffix) as Record<string, unknown>[];
     if (runs.length !== 1) throw new Error("Observed suffix does not identify exactly one run.");
     const run = runs[0]!;
@@ -26,6 +26,6 @@ try {
         agentStatus: ["starting", "running", "queued", "idle", "error", "stopped"].includes(String(row.agent_status)) ? row.agent_status : "unknown",
         errorCodeHash: hash(row.error_code), startKeys: row.start_keys, continueKeys: row.continue_keys })),
       note: "Agent identity fields are current, not historical execution inputs; no prompts, titles, responses or arbitrary evidence read." };
-  })();
+  });
   console.log(JSON.stringify(result));
 } finally { db.close(); }

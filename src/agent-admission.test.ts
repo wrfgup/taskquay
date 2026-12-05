@@ -1,3 +1,4 @@
+import { CodexLocalAgentDriver } from "./local-agent-codex.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
@@ -32,10 +33,10 @@ function fixture(t: test.TestContext, maximum = 1) {
     releaseSession: async () => {}, isAlive: () => true,
     close: async () => { blocked = false; finish(); },
   };
-  const driver: LocalAgentDriver = { provider: "codex", runtimeKey: () => "fixture", createRuntime: async () => Result.ok(runtime) };
+  const driver: LocalAgentDriver = { provider: "codex", providerInstanceId: "codex", runtimePolicy: { scope: "workspace" }, capabilities: new CodexLocalAgentDriver().capabilities, createRuntime: async () => Result.ok(runtime) };
   const manager = new LocalAgentManager({ store: new LocalAgentStore(stateDir), drivers: [driver],
     pool: new LocalAgentRuntimePool(), loadProfiles: async () => [], allowedRoots: [root],
-    subagents: { enabled: true, instructions: "on-demand", maxConcurrentAgents: maximum, queueWaitMs: 0, providers: [{ id: "codex", enabled: true }] } });
+    subagents: { enabled: true, instructions: "on-demand", maxConcurrentAgents: maximum, queueWaitMs: 0, providers: [{ id: "codex", driver: "codex", enabled: true }] } });
   const processes = new ProcessSessionManager({ stateDir });
   t.after(async () => { await manager.close(); processes.shutdown(); await delay(20); rmSync(root, { recursive: true, force: true }); });
   const release = async () => {

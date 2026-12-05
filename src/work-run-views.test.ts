@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { createHash } from "node:crypto";
@@ -126,8 +127,8 @@ test("publication rejects a junction outside original scope even though selected
 });
 
 test("ten thousand operations and turns page without loss; stable tiny snapshot and stale cursor are explicit", async (t) => {
-  const f = await fixture(t); const agent = f.store.create({ workspaceRoot: f.project, workspaceId: "ws", profileName: "fixture", provider: "codex" });
-  f.ledger.db.transaction(() => {
+  const f = await fixture(t); const agent = f.store.create({ workspaceRoot: f.project, workspaceId: "ws", profileName: "fixture", providerInstanceId: "codex", driver: "codex" });
+  transaction(f.ledger.db, () => {
     const op = f.ledger.db.prepare("insert into console_operations(id,run_id,request_key,kind,label,status,evidence,created_at) values(?,?,?,?,?,?,?,?)");
     const execution = f.ledger.db.prepare("insert into console_executions(id,run_id,agent_id,provider,status,created_at) values(?,?,?,?,?,?)");
     for (let i = 0; i < 10000; i++) {
@@ -135,7 +136,7 @@ test("ten thousand operations and turns page without loss; stable tiny snapshot 
       execution.run(`exec_${i}`, f.runId, agent.id, "codex", "failed", "2026-09-07T00:00:00Z");
     }
     f.ledger.touch(f.runId);
-  })();
+  });
   const snapshot = await f.call({ action: "snapshot", workRunId: f.runId });
   assert.equal(snapshot.data.operationCount, 10000); assert.equal(snapshot.data.executionCount, 10000);
   assert(JSON.stringify(snapshot.data).length < 1500); assert(!JSON.stringify(snapshot.data).includes("secret-"));

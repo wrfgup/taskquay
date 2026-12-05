@@ -21,7 +21,7 @@ async function finishFixture(t: test.TestContext, nested = false) {
   mkdirSync(join(other, ".git"), { recursive: true });
   const stateDir = join(root, "state"); const ledger = new WorkLedger(stateDir);
   const store = new LocalAgentStore(stateDir);
-  const agent = (workspaceId: string, workspaceRoot = project) => store.create({ workspaceId, workspaceRoot, profileName: "fixture", provider: "codex" }).id;
+  const agent = (workspaceId: string, workspaceRoot = project) => store.create({ workspaceId, workspaceRoot, profileName: "fixture", providerInstanceId: "codex", driver: "codex" }).id;
   const coordinator = new ExecutionCoordinator(stateDir);
   const server = new McpServer({ name: "fixture", version: "1" });
   const client = new Client({ name: "fixture-host", version: "1" });

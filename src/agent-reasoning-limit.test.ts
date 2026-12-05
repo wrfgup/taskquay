@@ -1,3 +1,4 @@
+import { CodexLocalAgentDriver } from "./local-agent-codex.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
@@ -11,7 +12,7 @@ import { LocalAgentStore } from "./local-agent-store.js";
 import { LocalAgentRuntimePool } from "./local-agent-runtime-pool.js";
 import type { LocalAgentDriver, LocalAgentRunInput } from "./local-agent-runtime.js";
 
-const provider: SubagentProviderConfig = { id: "codex", enabled: true, model: "gpt-6-astra", effort: "medium",
+const provider: SubagentProviderConfig = { id: "codex", driver: "codex", enabled: true, model: "gpt-6-astra", effort: "medium",
   readOnlyDefaults: { effort: "low" }, reasoningLimits: [{ model: "gpt-6", maxEffort: "medium" }] };
 
 test("reasoning ceilings match model families and fail closed on unknown configuration", () => {
@@ -35,7 +36,7 @@ test("fake provider sees capped starts and continuations with defaults and idemp
   const store = new LocalAgentStore(join(root, "state"));
   const calls: LocalAgentRunInput[] = [];
   const resolutions: Record<string, unknown>[] = [];
-  const driver: LocalAgentDriver = { provider: "codex", runtimeKey: () => "fixture", createRuntime: async () => Result.ok({
+  const driver: LocalAgentDriver = { provider: "codex", providerInstanceId: "codex", runtimePolicy: { scope: "workspace" }, capabilities: new CodexLocalAgentDriver().capabilities, createRuntime: async () => Result.ok({
     provider: "codex", isAlive: () => true, close: async () => {}, releaseSession: async () => {},
     run: async (input) => { calls.push(input); return Result.ok({ provider: "codex", providerSessionId: "fixture-thread", finalResponse: "fixture", items: [] }); },
   }) };
@@ -62,8 +63,8 @@ test("fake provider sees capped starts and continuations with defaults and idemp
     const read = await manager.continue(started.value.id, "read", { requestKey: "read", writeMode: "read_only" }, scope);
     assert(read.isOk()); await settled(); assert.equal(calls[2]?.effort, "low");
     assert.equal(resolutions[2]?.source, "read_only_default");
-    const write = await manager.continue(started.value.id, "write", { requestKey: "write" }, scope);
-    assert(write.isOk()); await settled(); assert.equal(calls[3]?.effort, "medium");
+    const next = await manager.continue(started.value.id, "keep reduced authority", { requestKey: "next-read" }, scope);
+    assert(next.isOk()); await settled(); assert.equal(calls[3]?.effort, "low");
     const rejected = await manager.start({ ...scope, target: "codex", prompt: "invalid", effort: "unknown" });
     assert(rejected.isErr()); assert.equal(calls.length, 4); assert.equal(rejected.error.retryable, false);
     const profile = await manager.start({ ...scope, target: "reviewer", prompt: "profile default" });

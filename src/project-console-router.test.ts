@@ -68,7 +68,7 @@ test("local console controls the exact managed turn without exposing steering te
   const ledger = new WorkLedger(state); const store = new LocalAgentStore(state);
   const run = ledger.begin({ root: project, workspaceId: "ws_control", workItemId: "control", runKey: "first",
     title: "Control fixture", origin: { entryPoint: "chatgpt_mcp", evidence: "server_entry" } });
-  const agent = store.create({ workspaceId: "ws_control", workspaceRoot: project, profileName: "codex", provider: "codex" });
+  const agent = store.create({ workspaceId: "ws_control", workspaceRoot: project, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   store.update(agent.id, { status: "running", providerSessionId: "thread_control_123" });
   store.setControlState(agent.id, "devspace_active", "turn_control_123", "turn_control_ready");
   const executionId = ledger.beginExecution({ runId: run.id, agentId: agent.id, provider: "codex" });

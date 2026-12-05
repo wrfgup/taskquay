@@ -8,7 +8,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { WorkspaceRegistry } from "./workspaces.js";
 import { loadConfig } from "./config.js";
-import { writeTestDevspaceConfig } from "./test-support/config.test.js";
+import { writeTestDevspaceConfig } from "./test-support/config.js";
 import { readFileTool } from "./pi-tools.js";
 import { ProcessSessionManager } from "./process-sessions.js";
 import { registerWorkspaceContextTool } from "./tool-surfaces/workspace-context.js";

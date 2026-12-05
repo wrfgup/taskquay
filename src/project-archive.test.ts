@@ -22,7 +22,7 @@ function fixture(t: TestContext) {
   const service = new ProjectArchive(ledger, provider);
   t.after(async () => { await service.close(); ledger.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   const create = (name: string, createdHere = true) => {
-    const agent = store.create({ workspaceRoot: project, workspaceId: "ws", profileName: "codex", provider: "codex" }); store.update(agent.id, { status: "idle" });
+    const agent = store.create({ workspaceRoot: project, workspaceId: "ws", profileName: "codex", providerInstanceId: "codex", driver: "codex" }); store.update(agent.id, { status: "idle" });
     const run = ledger.begin({ root: project, workspaceId: "ws", title: name, workItemId: name, runKey: "one", origin: { entryPoint: "chatgpt_mcp", evidence: "client_reported" } });
     const execution = ledger.beginExecution({ runId: run.id, agentId: agent.id, provider: "codex" });
     const threadKey = ledger.attachThread(execution, { threadId: name, instanceId: "fixture-instance", identityVerified: true, createdHere, priorTurnIds: [], priorTurnsClosed: true });

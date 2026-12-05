@@ -1,20 +1,20 @@
+import { openSqlite, transaction } from "../src/db/sqlite.js";
 /** Explicit metadata-only audit of the reported incident. No live ledger initialization. */
-import Database from "better-sqlite3";
 import { readFileSync, statSync, mkdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, join } from "node:path";
 const [database, logDirectory] = process.argv.slice(2);
 if (!database || !logDirectory) throw new Error("Explicit database and diagnostic directory required.");
-const db = new Database(database, { readonly: true, fileMustExist: true });
+const db = openSqlite(database, { readOnly: true });
 const ids = ["run_908d031f7f394826a2518f0424d3039c", "run_bfe9d7508ef6475d92fd496588363534", "run_419513a7300244fca3171ab50f11addf"];
-const runs = db.transaction(() => ids.map((id) => ({
+const runs = transaction(db, () => ids.map((id) => ({
   run: db.prepare(`select id,workspace_id,status,acceptance,created_at,finished_at,
     json_extract(origin,'$.conversationHash') conversationHash from console_work_runs where id=?`).get(id),
   executions: db.prepare(`select id,agent_id,status,requested,provider_finished,usage_quality,managed_thread_id,provider_turn_id,
     case when json_valid(delta) then json_extract(delta,'$.totalTokens') end totalTokens,created_at,finished_at
     from console_executions where run_id=? order by rowid`).all(id),
   operations: db.prepare("select kind,status,count(*) count from console_operations where run_id=? group by kind,status").all(id),
-})))(); db.close();
+}))); db.close();
 const exchanges: Record<string, unknown>[] = [];
 const coverage: Record<string, unknown>[] = [];
 const since = "2026-09-08T16:55:00Z", until = "2026-09-08T17:40:00Z";

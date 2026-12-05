@@ -14,7 +14,7 @@ test("missing pooled callbacks never label completed Codex work not_used, on any
   t.after(() => { ledger.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   const run = ledger.begin({ root: project, workspaceId: "fixture", workItemId: "regression", runKey: "one",
     title: "Missing usage callbacks", origin: { entryPoint: "other_mcp", evidence: "server_entry" } });
-  const agent = store.create({ workspaceRoot: project, workspaceId: "fixture", profileName: "codex", provider: "codex" });
+  const agent = store.create({ workspaceRoot: project, workspaceId: "fixture", profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   const execution = ledger.beginExecution({ runId: run.id, agentId: agent.id, provider: "codex" });
   // Reproduce the persisted legacy row exactly; no inferred or invented usage.
   ledger.db.prepare("update console_executions set status='completed',requested=0,usage_quality='not_used' where id=?").run(execution);
@@ -34,7 +34,7 @@ test("host-only and pre-admission cancellation stay zero, while ambiguous dispat
   t.after(() => { ledger.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   const run = ledger.begin({ root, workItemId: "test", runKey: "one", title: "Dispatch boundaries", origin: { entryPoint: "other_mcp", evidence: "server_entry" } });
   assert.equal(ledger.receipt(run.id).usageStatus, "not_used");
-  const agent = store.create({ workspaceRoot: root, profileName: "codex", provider: "codex" });
+  const agent = store.create({ workspaceRoot: root, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   const cancelled = ledger.beginExecution({ runId: run.id, agentId: agent.id, provider: "codex" });
   ledger.endExecution(cancelled, "cancelled");
   assert.equal(ledger.receipt(run.id).usageStatus, "not_used");

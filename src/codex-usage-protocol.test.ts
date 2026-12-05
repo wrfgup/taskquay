@@ -51,7 +51,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
   if (process.platform !== "win32") chmodSync(command, 0o700);
   const runtime = new CodexAppServerRuntime({ command, env: process.env, version: "fixture" });
   const store = new LocalAgentStore(join(root, "state"));
-  const agent = store.create({ workspaceRoot: root, provider: "codex", profileName: "codex" });
+  const agent = store.create({ workspaceRoot: root, providerInstanceId: "codex", driver: "codex", profileName: "codex" });
   t.after(async () => { await runtime.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   const observations: AgentUsageObservation[] = [];
   const activities: AgentActivity[] = [];

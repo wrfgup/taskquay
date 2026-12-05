@@ -1,6 +1,6 @@
+import { openSqlite } from "./db/sqlite.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import Database from "better-sqlite3";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +9,7 @@ import { collectTrajectories, collectDiagnosticMetrics, AUDIT_SINCE, AUDIT_UNTIL
 test("audit timezone, overlap, ongoing, malformed, usage, privacy and readonly fixtures", (t) => {
   const root = mkdtempSync(join(tmpdir(), "devspace-audit-")), path = join(root, "fixture.sqlite");
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const db = new Database(path);
+  const db = openSqlite(path);
   db.exec(`create table console_work_runs(id,project_id,status,acceptance,created_at,finished_at,origin,summary);
     create table console_operations(run_id,kind,status,created_at,finished_at,evidence);
     create table console_executions(run_id,status,usage_quality,created_at,finished_at,delta);`);

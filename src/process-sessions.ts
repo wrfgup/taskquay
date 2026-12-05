@@ -1,3 +1,5 @@
+import { optionalFields } from "./json-value.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { executionContract, type ExecutionContract, resolveShellCommand, terminateProcessTree } from "./process-platform.js";
 import { ExecutionCoordinator, type ExecutionClaim } from "./execution-coordinator.js";
@@ -14,6 +16,21 @@ const DEFAULT_BUFFER_CHARACTERS = 1_000_000;
 const COMPLETED_SESSION_TTL_MS = 5 * 60 * 1_000;
 const DEFAULT_COLUMNS = 80;
 const DEFAULT_ROWS = 24;
+const OWNER_TERMINATE_GRACE_MS = 2_000;
+const OWNER_KILL_WAIT_MS = 2_000;
+
+async function allExitWithin(sessions: ProcessSession[], ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+
+  try {
+    return await Promise.race([
+      Promise.all(sessions.map((session) => session.exitPromise)).then(() => true),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface StartCommandInput {
   requestKey?: string;
@@ -99,24 +116,28 @@ interface ProcessSessionManagerOptions {
 
 function boundedInteger(value: number | undefined, fallback: number, maximum: number): number {
   if (value === undefined) return fallback;
+
   if (!Number.isFinite(value) || value < 0) {
     throw new Error("Duration and output limits must be non-negative.");
   }
+
   return Math.min(Math.floor(value), maximum);
 }
 
 function terminalSize(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
+
   if (!Number.isInteger(value) || value < 1 || value > 1_000) {
     throw new Error("Terminal dimensions must be integers between 1 and 1000.");
   }
+
   return value;
 }
 
 function processEnvironment(input?: {
   workspaceId?: string;
   workspaceRoot?: string;
-}): Record<string, string> {
+}) {
   return {
     ...Object.fromEntries(
       Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
@@ -129,8 +150,8 @@ function processEnvironment(input?: {
     CODEX_CI: "1",
     LANG: process.env.LANG ?? "C.UTF-8",
     LC_ALL: process.env.LC_ALL ?? "C.UTF-8",
-    ...(input?.workspaceId ? { DEVSPACE_WORKSPACE_ID: input.workspaceId } : {}),
-    ...(input?.workspaceRoot ? { DEVSPACE_WORKSPACE_ROOT: input.workspaceRoot } : {}),
+    ...optionalFields(input?.workspaceId ? { DEVSPACE_WORKSPACE_ID: input.workspaceId } : undefined),
+    ...optionalFields(input?.workspaceRoot ? { DEVSPACE_WORKSPACE_ROOT: input.workspaceRoot } : undefined),
   };
 }
 
@@ -144,16 +165,23 @@ function sliceCodePoints(value: string, start: number, end?: number): string {
 
 function takeHead(value: string, count: number): string {
   if (count <= 0) return "";
+
   return sliceCodePoints(value, 0, count);
 }
 
 function takeTail(value: string, count: number): string {
   if (count <= 0) return "";
   const characters = Array.from(value);
+
   return characters.slice(Math.max(0, characters.length - count)).join("");
 }
 
-function splitBudget(maxCharacters: number): { head: number; tail: number } {
+interface CharacterBudget {
+  head: number;
+  tail: number;
+}
+
+function splitBudget(maxCharacters: number): CharacterBudget {
   return {
     head: Math.ceil(maxCharacters / 2),
     tail: Math.floor(maxCharacters / 2),
@@ -162,6 +190,7 @@ function splitBudget(maxCharacters: number): { head: number; tail: number } {
 
 function formatHeadTail(head: string, tail: string, omittedCharacters: number): string {
   if (omittedCharacters <= 0) return head + tail;
+
   return `${head}\n... output truncated (${omittedCharacters} characters omitted) ...\n${tail}`;
 }
 
@@ -184,14 +213,17 @@ export class HeadTailBuffer {
 
     if (this.totalCharacters <= this.maxCharacters) {
       this.head += output;
+
       return;
     }
 
     const budget = splitBudget(this.maxCharacters);
+
     if (previousTotal <= this.maxCharacters) {
       const fullOutput = this.head + output;
       this.head = takeHead(fullOutput, budget.head);
       this.tail = takeTail(fullOutput, budget.tail);
+
       return;
     }
 
@@ -202,7 +234,7 @@ export class HeadTailBuffer {
     return this.totalCharacters > 0;
   }
 
-  drain(maxCharacters: number): { output: string; truncated: boolean } {
+  drain(maxCharacters: number): TruncatedOutput {
     if (!Number.isInteger(maxCharacters) || maxCharacters < 1) {
       throw new Error("Output limit must be a positive integer.");
     }
@@ -211,6 +243,7 @@ export class HeadTailBuffer {
       0,
       this.totalCharacters - codePointLength(this.head) - codePointLength(this.tail),
     );
+
     const retained = formatHeadTail(this.head, this.tail, omittedByBuffer);
     const output = truncateOutput(retained, maxCharacters);
     const truncated = omittedByBuffer > 0 || output.truncated;
@@ -223,23 +256,72 @@ export class HeadTailBuffer {
   }
 }
 
-function truncateOutput(output: string, maxCharacters: number): { output: string; truncated: boolean } {
+interface TruncatedOutput {
+  output: string;
+  truncated: boolean;
+}
+
+function truncateOutput(output: string, maxCharacters: number): TruncatedOutput {
   const outputCharacters = codePointLength(output);
+
   if (outputCharacters <= maxCharacters) return { output, truncated: false };
 
   const marker = "\n... output truncated ...\n";
   const markerCharacters = codePointLength(marker);
   const available = Math.max(0, maxCharacters - markerCharacters);
   const budget = splitBudget(available);
+
   return {
     output: takeHead(output, budget.head) + marker + takeTail(output, budget.tail),
     truncated: true,
   };
 }
 
+/**
+ * Groups the commands started on behalf of one caller, such as a Code Mode script.
+ * Commands are adopted as soon as they spawn, so terminate() also covers a command
+ * whose exec_command call has not returned its session ID yet.
+ */
+export class ProcessOwner {
+  private readonly sessions = new Set<ProcessSession>();
+  private terminated = false;
+
+  get isTerminated(): boolean {
+    return this.terminated;
+  }
+
+  adopt(session: ProcessSession): void {
+    this.sessions.add(session);
+    void session.exitPromise.then(() => this.sessions.delete(session));
+
+    if (this.terminated && session.running) session.process?.kill("SIGTERM");
+  }
+
+  /**
+   * Stops every adopted command. Resolves with how many commands were killed
+   * but never confirmed their exit: a descendant that left the process group
+   * (e.g. via setsid) can keep inherited output open indefinitely, so the
+   * final wait is bounded and reported instead of treated as success.
+   */
+  async terminate(): Promise<number> {
+    this.terminated = true;
+    const running = [...this.sessions].filter((session) => session.running);
+
+    for (const session of running) session.process?.kill("SIGTERM");
+
+    if (await allExitWithin(running, OWNER_TERMINATE_GRACE_MS)) return 0;
+
+    for (const session of running) if (session.running) session.process?.kill("SIGKILL");
+    await allExitWithin(running, OWNER_KILL_WAIT_MS);
+
+    return running.filter((session) => session.running).length;
+  }
+}
+
 export class ProcessSessionManager {
   private readonly workStateDir?: string;
   private readonly sessions = new Map<number, ProcessSession>();
+  private readonly owners = new AsyncLocalStorage<ProcessOwner>();
   private readonly maxBufferCharacters: number;
   private readonly completedSessionTtlMs: number;
   private nextSessionId = 1;
@@ -275,6 +357,11 @@ export class ProcessSessionManager {
     if (this.shuttingDown && this.claims.size === 0) this.executionCoordinator?.close();
   }
 
+  /** Runs fn so that every command it starts is adopted by owner. */
+  runOwned<T>(owner: ProcessOwner, fn: () => T): T {
+    return this.owners.run(owner, fn);
+  }
+
   async start(input: StartCommandInput): Promise<ProcessSnapshot> {
     if (this.shuttingDown) throw new Error("Execution manager is shutting down.");
     if (input.requestKey) {
@@ -288,6 +375,9 @@ export class ProcessSessionManager {
     }
     const yieldTimeMs = boundedInteger(input.yieldTimeMs, DEFAULT_EXEC_YIELD_MS, MAX_PROCESS_YIELD_MS);
     boundedInteger(input.maxOutputTokens, DEFAULT_MAX_OUTPUT_TOKENS, 100_000);
+    const owner = this.owners.getStore();
+
+    if (owner?.isTerminated) throw new Error("The caller that owns this command was stopped.");
     const session = this.createSession(input);
     session.executionClaim = this.executionCoordinator?.acquire({ workspaceRoot: input.workspaceRoot ?? input.cwd,
       kind: "command", resources: input.resources });
@@ -318,15 +408,18 @@ export class ProcessSessionManager {
       throw error;
     }
 
+    owner?.adopt(session);
     await this.waitForExit(session, yieldTimeMs);
 
     const snapshot = this.consume(session, input.maxOutputTokens);
+
     return snapshot;
   }
 
   async write(input: WriteStdinInput): Promise<ProcessSnapshot> {
     const session = this.getOwnedSession(input.workspaceId, input.sessionId);
     const chars = input.chars ?? "";
+
     const interactionRequested =
       chars.length > 0 || input.columns !== undefined || input.rows !== undefined;
     if (!session.running && interactionRequested) throw new Error("Process is terminal; only empty polls can replay its receipt.");
@@ -334,17 +427,22 @@ export class ProcessSessionManager {
     if (input.columns !== undefined || input.rows !== undefined) {
       session.columns = terminalSize(input.columns, session.columns);
       session.rows = terminalSize(input.rows, session.rows);
+
       if (!session.process?.resize) {
         throw new Error(`Process session ${session.id} is not a PTY and cannot be resized.`);
       }
+
       session.process.resize(session.columns, session.rows);
     }
 
     const interruptRequested = chars.includes("\u0003") && session.running;
+
     if (interruptRequested) {
       session.process?.kill("SIGINT");
     }
+
     const writableChars = chars.replaceAll("\u0003", "");
+
     if (writableChars && session.running) session.process?.write(writableChars);
 
     if ((interactionRequested || !session.buffer.hasOutput()) && session.running) {
@@ -359,6 +457,7 @@ export class ProcessSessionManager {
 
   terminate(workspaceId: string, sessionId: number): void {
     const session = this.getOwnedSession(workspaceId, sessionId);
+
     if (session.running) session.process?.kill("SIGTERM");
   }
 
@@ -366,14 +465,17 @@ export class ProcessSessionManager {
     this.shuttingDown = true;
     for (const session of this.sessions.values()) {
       if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+
       if (session.running) session.process?.kill("SIGTERM");
     }
+
     this.sessions.clear();
     if (this.claims.size === 0) this.executionCoordinator?.close();
   }
 
   private async waitForExit(session: ProcessSession, yieldTimeMs: number): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
+
     try {
       await Promise.race([
         session.exitPromise,
@@ -388,6 +490,7 @@ export class ProcessSessionManager {
 
   private createSession(input: StartCommandInput): ProcessSession {
     let resolveExit = (): void => undefined;
+
     const exitPromise = new Promise<void>((resolve) => {
       resolveExit = resolve;
     });
@@ -412,6 +515,7 @@ export class ProcessSessionManager {
   private startPipe(session: ProcessSession, input: StartCommandInput): void {
     const shell = resolveShellCommand(input.command);
     const detached = process.platform !== "win32";
+
     const child = spawn(input.command, {
       cwd: input.cwd,
       env: processEnvironment({
@@ -442,29 +546,27 @@ export class ProcessSessionManager {
   }
 
   private async startPty(session: ProcessSession, input: StartCommandInput): Promise<void> {
-    let nodePty: typeof import("node-pty");
+    let nodePty: typeof import("@lydell/node-pty");
+
     try {
-      nodePty = await import("node-pty");
+      nodePty = await import("@lydell/node-pty");
     } catch {
-      throw new Error("PTY support requires the optional node-pty dependency.");
+      throw new Error("PTY support requires the optional @lydell/node-pty dependency.");
     }
 
     const shell = resolveShellCommand(input.command);
-    let pty: import("node-pty").IPty;
-    try {
-      pty = nodePty.spawn(shell.executable, shell.args, {
-        cwd: input.cwd,
-        env: processEnvironment({
-          workspaceId: input.workspaceId,
-          workspaceRoot: input.workspaceRoot,
-        }),
-        name: "xterm-256color",
-        cols: session.columns,
-        rows: session.rows,
-      });
-    } catch (error) {
-      throw error;
-    }
+    let pty: import("@lydell/node-pty").IPty;
+
+    pty = nodePty.spawn(shell.executable, shell.args, {
+      cwd: input.cwd,
+      env: processEnvironment({
+        workspaceId: input.workspaceId,
+        workspaceRoot: input.workspaceRoot,
+      }),
+      name: "xterm-256color",
+      cols: session.columns,
+      rows: session.rows,
+    });
 
     session.process = {
       write: (data) => pty.write(data),
@@ -565,15 +667,19 @@ export class ProcessSessionManager {
 
   private getOwnedSession(workspaceId: string, sessionId: number): ProcessSession {
     const session = this.sessions.get(sessionId);
+
     if (!session) throw new Error(`Unknown process session: ${sessionId}`);
+
     if (session.workspaceId !== workspaceId) {
       throw new Error(`Process session ${sessionId} does not belong to workspace ${workspaceId}.`);
     }
+
     return session;
   }
 
   private removeSession(sessionId: number): void {
     const session = this.sessions.get(sessionId);
+
     if (session?.cleanupTimer) clearTimeout(session.cleanupTimer);
     this.sessions.delete(sessionId);
   }

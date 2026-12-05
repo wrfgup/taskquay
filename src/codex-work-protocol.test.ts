@@ -1,3 +1,4 @@
+import { CodexLocalAgentDriver } from "./local-agent-codex.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -38,12 +39,12 @@ rl.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(li
     : `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' '${script.replaceAll("'", "'\\''")}'\n`);
   if (process.platform !== "win32") chmodSync(command, 0o700);
   const state = join(root, "state"); const store = new LocalAgentStore(state); const ledger = new WorkLedger(state);
-  const agent = store.create({ workspaceRoot: project, profileName: "codex", provider: "codex" });
+  const agent = store.create({ workspaceRoot: project, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   const run = ledger.begin({ root: project, title: "Protocol fixture", workItemId: "fixture", runKey: "one", origin: { entryPoint: "other_mcp", evidence: "server_entry" } });
   const runtime = new CodexAppServerRuntime({ command, env: process.env, version: "0.153.4" });
   const pool = new LocalAgentRuntimePool();
   let manager: LocalAgentManager | undefined;
-  const driver: LocalAgentDriver = { provider: "codex", runtimeKey: () => "fixture-pooled-runtime",
+  const driver: LocalAgentDriver = { provider: "codex", providerInstanceId: "codex", runtimePolicy: { scope: "workspace" }, capabilities: new CodexLocalAgentDriver().capabilities,
     reportsWorkLifecycle: true, createRuntime: async () => Result.ok(runtime) };
   t.after(async () => { await manager?.close(); await pool.close(); await runtime.close(); ledger.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   await runtime.initialize();
@@ -57,7 +58,7 @@ rl.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(li
     // Production does not invoke runtime.run directly: lifecycle callbacks cross
     // the pooled-runtime wrapper. Losing them there used to report paid work as zero.
     const result = await pool.run(driver,
-      { provider: "codex", agentId: agent.id, workspaceRoot: project },
+      { provider: "codex", providerInstanceId: "codex", agentId: agent.id, workspaceRoot: project },
       { prompt, workspaceRoot: project, sessionLabel: "[DevSpace][fixture] Test only", ...(resume ? { providerSessionId: "thread" } : {}) }, callbacks);
     ledger.endExecution(execution, result.isOk() ? "completed" : "failed"); return result;
   };
@@ -78,7 +79,7 @@ rl.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(li
   store.update(agent.id, { status: "idle", providerSessionId: "thread" });
   manager = new LocalAgentManager({ store: new LocalAgentStore(state), drivers: [driver], pool,
     loadProfiles: async () => [], allowedRoots: [root],
-    subagents: { enabled: true, instructions: "on-demand", providers: [{ id: "codex", enabled: true }] } });
+    subagents: { enabled: true, instructions: "on-demand", providers: [{ id: "codex", driver: "codex", enabled: true }] } });
   const next = await manager.continue(agent.id, "manager round trip",
     { requestKey: "manager-round-trip", workRunId: run.id }, { workspaceRoot: project });
   assert(next.isOk());

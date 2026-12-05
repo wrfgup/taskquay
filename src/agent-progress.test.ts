@@ -55,7 +55,7 @@ test("provider progress drops secrets, ignores usage and bounds persisted/daemon
   const root = mkdtempSync(join(tmpdir(), "devspace-progress-"));
   let store = new LocalAgentStore(root);
   t.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
-  const record = store.create({ workspaceId: "ws", workspaceRoot: root, profileName: "codex", provider: "codex" });
+  const record = store.create({ workspaceId: "ws", workspaceRoot: root, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   store.update(record.id, { status: "queued" });
   assert.equal(agentControlState(store.getById(record.id)!, "ws").progress.waitingReason, "execution_admission");
   store.update(record.id, { status: "running" });

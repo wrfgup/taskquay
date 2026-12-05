@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { openSqlite, transaction } from "./db/sqlite.js";
 import { createHash } from "node:crypto";
 import { openSync, readSync, closeSync } from "node:fs";
 
@@ -44,8 +44,8 @@ export function collectTrajectories(path: string, options: { since: string; unti
   const cap = options.maxRows ?? 100_000;
   if (!Number.isInteger(cap) || cap < 1 || cap > 1_000_000) throw new Error("Invalid row bound.");
   const collectedAt = new Date().toISOString(), now = Date.parse(collectedAt);
-  const db = new Database(path, { readonly: true, fileMustExist: true });
-  try { return db.transaction(() => {
+  const db = openSqlite(path, { readOnly: true });
+  try { return transaction(db, () => {
     let scanned = 0, malformed = 0, selected = 0, operationRows = 0, executionRows = 0, truncated = false;
     const groups = new Map<string, ReturnType<typeof group>>();
     function group() { return { runs: 0, runStates: {} as Record<string, number>, acceptance: {} as Record<string, number>,
@@ -67,7 +67,7 @@ export function collectTrajectories(path: string, options: { since: string; unti
       const g = groups.get(key) ?? group(); groups.set(key, g);
       g.runs++; g.projects.add(hash(row.project_id)); g.runHashes.push(hash(row.id));
       count(g.runStates, pick(row.status, states)); count(g.acceptance, pick(row.acceptance, ["pending", "passed", "failed", "not_applicable"]));
-      if (operationRows < cap) for (const op of db.prepare(SAFE_PROJECTION.operations).iterate(row.id, cap - operationRows + 1) as Iterable<Row>) {
+      if (operationRows < cap) for (const op of db.prepare(SAFE_PROJECTION.operations).iterate(String(row.id), cap - operationRows + 1) as Iterable<Row>) {
         if (operationRows >= cap) { truncated = true; break; } operationRows++;
         if (!included(op)) continue;
         const kind = pick(op.kind, kinds), status = pick(op.status, states);
@@ -76,7 +76,7 @@ export function collectTrajectories(path: string, options: { since: string; unti
         if (op.finished_at === null) g.active.push(Math.max(0, now - a));
         else { g.ended.push(b - a); g.intervals.push([Math.max(a, since), Math.min(b, until)]); }
       } else truncated = true;
-      if (executionRows < cap) for (const ex of db.prepare(SAFE_PROJECTION.executions).iterate(row.id, cap - executionRows + 1) as Iterable<Row>) {
+      if (executionRows < cap) for (const ex of db.prepare(SAFE_PROJECTION.executions).iterate(String(row.id), cap - executionRows + 1) as Iterable<Row>) {
         if (executionRows >= cap) { truncated = true; break; } executionRows++;
         if (!included(ex)) continue;
         count(g.executionStates, pick(ex.status, states)); count(g.usageQuality, pick(ex.usage_quality, ["complete", "partial", "unavailable", "not_used"]));
@@ -97,7 +97,7 @@ export function collectTrajectories(path: string, options: { since: string; unti
         endedUnionWallMsInWindow: intervalUnion(g.intervals), activeElapsedAtCollection: durations(g.active),
         executionStates: g.executionStates, usageQuality: g.usageQuality, knownDeltaTokens: g.knownDeltaTokens, missingDeltaExecutions: g.missingDelta })),
       providerInvoked: false, ledgerModified: false };
-  })(); } finally { db.close(); }
+  }); } finally { db.close(); }
 }
 
 const diagnosticEvents = ["server_starting", "server_listening", "server_startup_failed", "server_heartbeat", "server_before_exit", "server_exit",

@@ -1,10 +1,10 @@
+import { openSqlite } from "./db/sqlite.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
 
 // A bounded control operation for a legacy launcher whose root exited while
 // its emulator still owns stdout. This never deletes/steals execution claims.
@@ -28,7 +28,7 @@ function inspect(proof: EmulatorRecoveryProof): Identity | null {
   return output ? JSON.parse(output) as Identity : null;
 }
 function scopedClaim(stateDir: string, proof: EmulatorRecoveryProof) {
-  const db = new Database(join(stateDir, "devspace.sqlite"), { readonly: true, fileMustExist: true });
+  const db = openSqlite(join(stateDir, "devspace.sqlite"), { readOnly: true });
   try {
     const run = db.prepare("select r.workspace_id,r.status,p.root from console_work_runs r join console_projects p on p.id=r.project_id where r.id=?").get(proof.runId) as {workspace_id:string;status:string;root:string}|undefined;
     const claim = db.prepare("select checkout_root,kind,resources,acquired_at,owner_pid from execution_claims where id=?").get(proof.claimId) as {checkout_root:string;kind:string;resources:string;acquired_at:string;owner_pid:number}|undefined;

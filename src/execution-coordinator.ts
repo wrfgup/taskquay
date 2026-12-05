@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import { randomUUID } from "node:crypto";
 import { realpathSync, existsSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
@@ -97,11 +98,11 @@ export class ExecutionCoordinator {
   private blocker(candidate: ClaimRow, input: ExecutionClaimInput, sequence = Number.MAX_SAFE_INTEGER): ClaimRow | undefined {
     // Expired WAITERS never started work. Active claims have no timeout-steal path.
     this.database.sqlite.prepare("delete from execution_waiters where expires_at_ms <= ?").run(Date.now());
-    const active = this.database.sqlite.prepare("select * from execution_claims").all() as ClaimRow[];
+    const active = this.database.sqlite.prepare("select * from execution_claims").all() as unknown as ClaimRow[];
     const conflict = active.find((row) => exclusiveConflict(candidate, row));
     if (conflict) return conflict;
     const prior = this.database.sqlite.prepare("select * from execution_waiters where sequence < ? order by sequence")
-      .all(sequence) as WaiterRow[];
+      .all(sequence) as unknown as WaiterRow[];
     // An earlier writer blocks later readers; neither reader-to-writer upgrades nor reader barging.
     const waiting = prior.find((row) => exclusiveConflict(candidate, row));
     if (waiting) return waiting;
@@ -125,13 +126,13 @@ export class ExecutionCoordinator {
       id: row.id,
       bindThread: (threadKey) => {
         if (released || this.closed) throw new Error("Execution claim is no longer active.");
-        this.database.sqlite.transaction(() => {
+        transaction(this.database.sqlite, () => {
           const other = this.database.sqlite.prepare("select * from execution_claims where thread_key = ? and id != ?")
             .get(threadKey, row.id) as ClaimRow | undefined;
           if (other) throw new ExecutionConflictError(other.id, other.agent_id ?? undefined, "Provider thread already active");
           this.database.sqlite.prepare("update execution_claims set thread_key = ? where id = ? and owner_id = ?")
             .run(threadKey, row.id, this.ownerId);
-        }).immediate();
+        }, "immediate");
       },
       release: () => {
         if (released || this.closed) return;
@@ -143,17 +144,17 @@ export class ExecutionCoordinator {
 
   acquire(input: ExecutionClaimInput): ExecutionClaim {
     const candidate = this.row(input);
-    return this.database.sqlite.transaction(() => {
+    return transaction(this.database.sqlite, () => {
       const blocker = this.blocker(candidate, input);
       if (blocker) throw new ExecutionConflictError(blocker.id, blocker.agent_id ?? undefined, "Source, thread, resource or concurrency limit is occupied");
       return this.insert(candidate);
-    }).immediate();
+    }, "immediate");
   }
 
   enqueue(input: ExecutionClaimInput, waitMs: number): ExecutionTicket {
     const candidate = this.row(input);
     if (!Number.isInteger(waitMs) || waitMs < 1 || waitMs > 900_000) throw new Error("Queue timeout must be 1–900000 ms.");
-    this.database.sqlite.transaction(() => {
+    transaction(this.database.sqlite, () => {
       this.database.sqlite.prepare("delete from execution_waiters where expires_at_ms <= ?").run(Date.now());
       const count = (this.database.sqlite.prepare("select count(*) as n from execution_waiters").get() as { n: number }).n;
       if (count >= 64) throw new ExecutionConflictError("queue", undefined, "Local queue capacity reached; no provider invoked");
@@ -162,17 +163,17 @@ export class ExecutionCoordinator {
         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(candidate.id, this.ownerId, process.pid, candidate.kind, candidate.checkout_root, candidate.agent_id,
           candidate.thread_key, candidate.access_mode, candidate.resources, Date.now() + waitMs);
-    }).immediate();
+    }, "immediate");
     return {
       id: candidate.id,
-      tryAcquire: () => this.database.sqlite.transaction(() => {
+      tryAcquire: () => transaction(this.database.sqlite, () => {
         const ticket = this.database.sqlite.prepare("select * from execution_waiters where id = ? and owner_id = ?")
           .get(candidate.id, this.ownerId) as WaiterRow | undefined;
         if (!ticket || ticket.expires_at_ms <= Date.now()) throw new Error("Execution wait expired or was cancelled; no provider invoked.");
         if (this.blocker(candidate, input, ticket.sequence)) return undefined;
         this.database.sqlite.prepare("delete from execution_waiters where id = ? and owner_id = ?").run(candidate.id, this.ownerId);
         return this.insert(candidate);
-      }).immediate(),
+      }, "immediate"),
       cancel: () => {
         if (!this.closed) this.database.sqlite.prepare("delete from execution_waiters where id = ? and owner_id = ?").run(candidate.id, this.ownerId);
       },
@@ -186,8 +187,8 @@ export class ExecutionCoordinator {
 
   inspect(workspaceRoot: string) {
     const root = canonicalExecutionRoot(workspaceRoot);
-    const active = this.database.sqlite.prepare("select * from execution_claims").all() as ClaimRow[];
-    const waiting = this.database.sqlite.prepare("select * from execution_waiters where expires_at_ms > ? order by sequence").all(Date.now()) as WaiterRow[];
+    const active = this.database.sqlite.prepare("select * from execution_claims").all() as unknown as ClaimRow[];
+    const waiting = this.database.sqlite.prepare("select * from execution_waiters where expires_at_ms > ? order by sequence").all(Date.now()) as unknown as WaiterRow[];
     return [...active.map((row) => ({ ...row, state: "active" })), ...waiting.map((row) => ({ ...row, state: "queued" }))]
       .filter((row) => overlaps(row.checkout_root, root))
       .map((row) => ({ id: row.id, kind: row.kind, access: row.access_mode, state: row.state,
@@ -202,9 +203,9 @@ export class ExecutionCoordinator {
     const ticket = this.database.sqlite.prepare("select * from execution_waiters where agent_id=? and checkout_root=? order by sequence limit 1")
       .get(agentId, root) as WaiterRow | undefined;
     if (!ticket) return undefined;
-    const active = this.database.sqlite.prepare("select * from execution_claims").all() as ClaimRow[];
+    const active = this.database.sqlite.prepare("select * from execution_claims").all() as unknown as ClaimRow[];
     const prior = this.database.sqlite.prepare("select * from execution_waiters where sequence < ? and expires_at_ms > ? order by sequence")
-      .all(ticket.sequence, Date.now()) as WaiterRow[];
+      .all(ticket.sequence, Date.now()) as unknown as WaiterRow[];
     const blockers = [...active, ...prior].filter((row) => exclusiveConflict(ticket, row));
     return { state: ticket.expires_at_ms <= Date.now() ? "expired_pending_settlement" : "queued",
       expiresAt: new Date(ticket.expires_at_ms).toISOString(),

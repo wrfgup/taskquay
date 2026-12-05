@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import { randomUUID } from "node:crypto";
 import { canonicalExecutionRoot, ExecutionCoordinator } from "./execution-coordinator.js";
 import { WorkLedger, digest, type ManagedThreadRow } from "./work-ledger.js";
@@ -74,19 +75,19 @@ export class ProjectArchive {
     }
     const batchId = `archive_${randomUUID().replaceAll("-", "")}`;
     const hash = digest([projectId, input.mode, input.acceptPartial === true, planned.map((entry) => [entry.thread.id, entry.thread.revision, entry.snapshot, entry.reason])]);
-    this.ledger.db.transaction(() => {
+    transaction(this.ledger.db, () => {
       this.ledger.db.prepare(`insert into console_archive_batches(id,project_id,mode,status,request_hash,accept_partial,external_idle,created_at,expires_at,updated_at)
         values(?,?,?,?,?,?,?,?,?,?)`).run(batchId, projectId, input.mode, "planned", hash, input.acceptPartial ? 1 : 0, 0, at(), new Date(Date.now() + 10 * 60_000).toISOString(), at());
       const insert = this.ledger.db.prepare("insert into console_archive_entries(batch_id,managed_thread_id,expected_revision,expected_snapshot,status,reason,updated_at) values(?,?,?,?,?,?,?)");
       for (const entry of planned) insert.run(batchId, entry.thread.id, entry.thread.revision, entry.snapshot ?? null, entry.reason ? "skipped" : "ready", entry.reason ?? null, at());
-    }).immediate();
+    }, "immediate");
     return this.view(projectId, batchId);
   }
   view(projectId: string, batchId: string) {
     const batch = this.ledger.db.prepare("select * from console_archive_batches where id=? and project_id=?").get(batchId, projectId) as BatchRow | undefined;
     if (!batch) throw new Error("Archive batch not found for this project.");
     const entries = this.ledger.db.prepare(`select e.*,t.title,t.thread_id from console_archive_entries e join console_threads t on t.id=e.managed_thread_id where e.batch_id=? order by t.title`)
-      .all(batchId) as (EntryRow & { title: string; thread_id: string })[];
+      .all(batchId) as unknown as (EntryRow & { title: string; thread_id: string })[];
     return { batchId: batch.id, projectId, mode: batch.mode, status: batch.status, confirmationHash: batch.request_hash,
       expiresAt: batch.expires_at, acceptPartial: Boolean(batch.accept_partial),
       requiresExternalIdleConfirmation: true,
@@ -136,11 +137,11 @@ export class ProjectArchive {
           } else if (snapshotHash(remote) !== entry.expected_snapshot) {
             this.updateEntry(batchId, thread.id, "skipped", "provider_state_changed_since_preview");
           } else {
-            this.ledger.db.transaction(() => {
+            transaction(this.ledger.db, () => {
               this.updateEntry(batchId, thread.id, "executing", undefined);
               this.ledger.db.prepare("update console_threads set archive_state=?,revision=revision+1,updated_at=? where id=?")
                 .run(targetArchived ? "archiving" : "restoring", at(), thread.id);
-            }).immediate();
+            }, "immediate");
             try {
               if (targetArchived) await this.provider.archive(thread.thread_id); else await this.provider.unarchive(thread.thread_id);
               const after = await this.provider.inspect(thread.thread_id);
@@ -179,10 +180,10 @@ export class ProjectArchive {
       .run(status, reason ?? null, at(), batch, thread);
   }
   private markSucceeded(batch: BatchRow, thread: ManagedThreadRow) {
-    this.ledger.db.transaction(() => {
+    transaction(this.ledger.db, () => {
       this.updateEntry(batch.id, thread.id, "succeeded");
       this.ledger.db.prepare("update console_threads set archive_state=?,revision=revision+1,updated_at=? where id=?")
         .run(batch.mode === "archive" ? "archived" : "active", at(), thread.id);
-    }).immediate();
+    }, "immediate");
   }
 }

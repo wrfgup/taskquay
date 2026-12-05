@@ -60,7 +60,7 @@ test("spawn errors have fingerprints and release claims; logging failures do not
     const result = await context.manager.start({ workspaceId: "ws", workspaceRoot: context.project,
       cwd: join(context.project, "missing"), workRunId: context.run.id, command: "echo never", yieldTimeMs: 1000 });
     assert.equal(result.running, false);
-    const row = context.ledger.db.prepare("select evidence from console_operations where id=?").get(result.operationId) as { evidence: string };
+    const row = context.ledger.db.prepare("select evidence from console_operations where id=?").get(result.operationId!) as { evidence: string };
     const evidence = JSON.parse(JSON.parse(row.evidence)[0].reference);
     assert.equal(evidence.errorCode, "ENOENT");
     assert.match(evidence.errorFingerprint, /^[a-f0-9]{16}$/);

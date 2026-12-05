@@ -33,7 +33,7 @@ test("SDK HTTP recovery: bounded Unicode capture, exact reconstruction, command/
   const ledger = new WorkLedger(stateDir), agents = new LocalAgentStore(stateDir);
   const events: Record<string, any>[] = [];
   const run = ledger.begin({ root: project, workspaceId: "ws_abcdef", workItemId: "recovery", runKey: "once", title: "Fixture", origin: { entryPoint: "other_mcp", evidence: "server_entry" } });
-  const record = agents.create({ workspaceId: "ws_abcdef", workspaceRoot: project, provider: "codex", profileName: "codex" });
+  const record = agents.create({ workspaceId: "ws_abcdef", workspaceRoot: project, providerInstanceId: "codex", driver: "codex", profileName: "codex" });
   const first = ledger.beginExecution({ runId: run.id, agentId: record.id, provider: "codex" });
   const response = "完成的真实响应😀".repeat(8000);
   ledger.saveResponse(first, response); ledger.endExecution(first, "completed");

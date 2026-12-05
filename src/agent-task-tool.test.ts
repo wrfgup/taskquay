@@ -25,7 +25,7 @@ test("native MCP control observes an occupied checkout without shell claims and 
   const root = mkdtempSync(join(tmpdir(), "devspace-native-task-"));
   const processSessions = new ProcessSessionManager({ stateDir: root });
   const store = new LocalAgentStore(root);
-  let record: LocalAgentRecord = store.create({ workspaceId: "workspace-1", workspaceRoot: root, profileName: "codex", provider: "codex" });
+  let record: LocalAgentRecord = store.create({ workspaceId: "workspace-1", workspaceRoot: root, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   record = store.update(record.id, { status: "running" });
   const claim = processSessions.executionCoordinator!.acquire({ workspaceRoot: root, kind: "agent", agentId: record.id });
   const starts: StartLocalAgentInput[] = [];
@@ -99,7 +99,7 @@ test("native MCP control observes an occupied checkout without shell claims and 
 test("trace mechanism replay: 120 cumulative usage updates do not change task/progress revisions or wake bounded longpoll", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "devspace-observe-replay-"));
   const store = new LocalAgentStore(root); const ledger = new WorkLedger(root);
-  const record = store.create({ workspaceId: "ws", workspaceRoot: root, profileName: "codex", provider: "codex" });
+  const record = store.create({ workspaceId: "ws", workspaceRoot: root, profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   store.update(record.id, { status: "running" });
   const run = ledger.begin({ root, workspaceId: "ws", workItemId: "fixture", runKey: "fixture", title: "Synthetic replay",
     origin: { entryPoint: "chatgpt_mcp", evidence: "server_entry" } });

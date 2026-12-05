@@ -210,7 +210,7 @@ Codex 的 active turn 支持显式 `agent_task steer` 与 `interrupt`。两者�
 开发与手动 QA 可使用 `pnpm dev:seed` 初始化隔离状态，再运行 `pnpm dev`。
 它会将正常安装的配置和 SQLite 状态复制到被 Git 忽略的 `.devspace-dev/`，
 其中可能包含敏感信息，请勿分享或提交。`pnpm dev:reset` 会丢弃该 QA 状态并重新复制。
-详见 [开发与手动 QA](docs/development.md)。不要在正常服务占用相同端口时启动开发服务。
+详见 [开发与手动 QA](DEVELOPMENT.md)。不要在正常服务占用相同端口时启动开发服务。
 
 ```sh
 pnpm typecheck
@@ -225,7 +225,7 @@ pnpm build
 | [主控工作流](docs/chatgpt-coding-workflow.md) | 工作区、工具、审查和回执。 |
 | [并发与会话](docs/host-first-readonly-workflows.md) | 主控直读、只读共享与上下文亲和。 |
 | [配置参考](docs/configuration.md) | Provider、授权目录、并发和任务台。 |
-| [安全模型](docs/security.md) | 权限和部署边界。 |
+| [安全模型](website/docs/concepts/security.mdx) | 权限和部署边界。 |
 | [审批与历史恢复](docs/approval-history-recovery-20260910.md) | 本地免交互边界、原生 resume 与显式 handoff。 |
 | [第三方说明](THIRD_PARTY_NOTICES.md) | 依赖许可证与品牌使用边界。 |
 

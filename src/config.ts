@@ -1,46 +1,83 @@
 import { resolve } from "node:path";
-import type { ToolMode } from "./config-schema.js";
 import { expandHomePath } from "./roots.js";
 import type { LoggingConfig } from "./logger.js";
 import type { OAuthConfig } from "./oauth-provider.js";
-import { devspaceAgentsDir, devspaceSkillsDir, loadDevspaceFiles } from "./user-config.js";
-import type { SubagentsConfig } from "./local-agent-config.js";
+import { devspaceAgentsDir, devspaceSkillsDir, loadDevspaceFiles, type DevspaceFiles } from "./user-config.js";
+import {
+  disabledSubagentsConfig,
+  implicitSubagentsConfig,
+  resolveSubagentsConfig,
+  type SubagentsConfig,
+} from "./local-agent-config.js";
 
-export type { ToolMode } from "./config-schema.js";
-
-export interface ServerConfig {
+/** What `devspace agents` and the agent daemon need. They run without OAuth, a public URL, or a server. */
+export interface AgentConfig {
   configDir: string;
+  allowedRoots: string[];
+  stateDir: string;
+  worktreeRoot: string;
+  devspaceAgentsDir: string;
+  subagents: SubagentsConfig;
+  agentDir: string;
+}
+
+export interface ServerConfig extends AgentConfig {
   host: string;
   port: number;
   oauth: OAuthConfig;
-  allowedRoots: string[];
   allowedHosts: string[];
   publicBaseUrl: string;
-  toolMode: ToolMode;
+  /** Explicit `tools.mode`; when set it wins over host detection. */
+  toolSurfaceOverride: "claude" | "codex" | undefined;
+  experimentalCodeMode: boolean;
   dangerouslySkipCommandReview: boolean;
   uiEnabled: boolean;
-  stateDir: string;
-  worktreeRoot: string;
+  activity: { enabled: boolean; maxTurns: number };
   artifactsEnabled: boolean;
   artifactMaxFileBytes: number;
   skillsEnabled: boolean;
   skillPaths: string[];
   devspaceSkillsDir: string;
-  devspaceAgentsDir: string;
-  subagents: SubagentsConfig;
-  agentDir: string;
   logging: LoggingConfig;
   console?: { enabled: boolean; allowRemote: boolean; sessionTtlSeconds: number };
 }
 
+/**
+ * Agent commands need no server setup. Without a `subagents` key they detect the installed
+ * coding agents; an explicit `subagents` config, including `enabled: false`, always wins.
+ */
+export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
+  const files = loadDevspaceFiles(env);
+  const { subagents } = files.config;
+
+  return agentConfig(files, env, subagents ? resolveSubagentsConfig(subagents) : implicitSubagentsConfig());
+}
+
+function agentConfig(files: DevspaceFiles, env: NodeJS.ProcessEnv, subagents: SubagentsConfig): AgentConfig {
+  const stored = files.config;
+
+  return {
+    configDir: files.dir,
+    allowedRoots: normalizePaths(stored.workspaces.allowedRoots, [process.cwd()]),
+    stateDir: normalizePath(stored.storage.stateDir),
+    worktreeRoot: normalizePath(stored.workspaces.worktreeRoot),
+    devspaceAgentsDir: devspaceAgentsDir(env),
+    subagents,
+    agentDir: normalizePath(stored.skills.agentDir),
+  };
+}
+
+/** Strict config for `devspace serve`: requires the owner token. Subagents stay an explicit opt-in. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const files = loadDevspaceFiles(env);
   const stored = files.config;
   const host = stored.server.host;
   const port = stored.server.port;
+
   const publicBaseUrl = parsePublicBaseUrl(
     stored.server.publicBaseUrl ?? localPublicBaseUrl(host, port),
   );
+
   const derivedAllowedHosts = [
     "localhost",
     "127.0.0.1",
@@ -51,7 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   ];
 
   return {
-    configDir: files.dir,
+    ...agentConfig(files, env, resolveSubagentsConfig(stored.subagents ?? disabledSubagentsConfig())),
     host,
     port,
     oauth: {
@@ -61,27 +98,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       ),
       accessTokenTtlSeconds: stored.oauth.accessTokenTtlSeconds,
       refreshTokenTtlSeconds: stored.oauth.refreshTokenTtlSeconds,
+      refreshTokenGraceSeconds: stored.oauth.refreshTokenGraceSeconds,
       scopes: stored.oauth.scopes,
       allowedResourceUrls: stored.oauth.allowedResourceUrls,
       allowedRedirectHosts: stored.oauth.allowedRedirectHosts,
     },
-    allowedRoots: normalizePaths(stored.workspaces.allowedRoots, [process.cwd()]),
     allowedHosts: normalizeAllowedHosts(derivedAllowedHosts),
     publicBaseUrl,
-    toolMode: stored.tools.mode,
-    dangerouslySkipCommandReview: stored.tools.dangerouslySkipCommandReview,
+    toolSurfaceOverride: stored.tools.mode,
+    experimentalCodeMode: env.DEVSPACE_EXPERIMENTAL_CODE_MODE === "1",
     uiEnabled: stored.ui.enabled,
+    activity: stored.activity,
+    dangerouslySkipCommandReview: stored.tools.dangerouslySkipCommandReview,
     console: stored.console,
-    stateDir: normalizePath(stored.storage.stateDir),
-    worktreeRoot: normalizePath(stored.workspaces.worktreeRoot),
     artifactsEnabled: stored.artifacts.enabled,
     artifactMaxFileBytes: stored.artifacts.maxFileBytes,
     skillsEnabled: stored.skills.enabled,
     skillPaths: stored.skills.paths,
     devspaceSkillsDir: devspaceSkillsDir(env),
-    devspaceAgentsDir: devspaceAgentsDir(env),
-    subagents: stored.subagents,
-    agentDir: normalizePath(stored.skills.agentDir),
     logging: {
       ...stored.logging,
       trustProxy: stored.server.trustProxy,
@@ -99,17 +133,25 @@ function normalizePath(path: string): string {
 
 function normalizeAllowedHosts(hosts: string[]): string[] {
   if (hosts.includes("*")) return ["*"];
-  return Array.from(new Set(hosts.map((host) => host.trim()).filter(Boolean)));
+
+  return Array.from(new Set(hosts.flatMap((host) => {
+    const trimmed = host.trim();
+
+    return trimmed ? [trimmed] : [];
+  })));
 }
 
 function parseRequiredSecret(value: string | undefined): string {
   const secret = value?.trim();
+
   if (!secret) {
     throw new Error("OAuth owner token is required. Run: devspace init");
   }
+
   if (secret.length < 16) {
     throw new Error("OAuth owner token must be at least 16 characters long.");
   }
+
   return secret;
 }
 
@@ -118,13 +160,16 @@ function parsePublicBaseUrl(value: string): string {
   parsed.hash = "";
   parsed.search = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+
   return parsed.toString().replace(/\/$/, "");
 }
 
 function localPublicBaseUrl(host: string, port: number): string {
   const publicHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
+
   const formattedHost = publicHost.includes(":") && !publicHost.startsWith("[")
     ? `[${publicHost}]`
     : publicHost;
+
   return `http://${formattedHost}:${port}`;
 }

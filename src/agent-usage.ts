@@ -1,3 +1,4 @@
+import { transaction } from "./db/sqlite.js";
 import type { SqliteDatabase } from "./db/client.js";
 
 const countKeys = ["inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens"] as const;
@@ -49,7 +50,7 @@ export function recordAgentUsage(db: SqliteDatabase, agentId: string, event: Age
   const sanitized = counts(event.total);
   if (!sanitized) throw new Error("Invalid provider token counts.");
   event = { ...event, total: sanitized, lastRequest: counts(event.lastRequest) };
-  db.transaction(() => {
+  transaction(db, () => {
     const latest = db.prepare(`select * from agent_usage_snapshots where agent_id = ? and thread_id = ?
       order by total_tokens desc, observed_at desc limit 1`).get(agentId, event.threadId) as UsageRow | undefined;
     if (latest) {
@@ -76,11 +77,11 @@ export function recordAgentUsage(db: SqliteDatabase, agentId: string, event: Age
         provider_version=excluded.provider_version`)
       .run(agentId, event.threadId, event.turnId, event.total.totalTokens, totals,
         event.lastRequest ? JSON.stringify(event.lastRequest) : null, baseline, basis, new Date().toISOString(), event.providerVersion ?? null);
-  }).immediate();
+  }, "immediate");
 }
 
 export function readAgentUsage(db: SqliteDatabase, agentId: string) {
-  const all = db.prepare(`select * from agent_usage_snapshots where agent_id = ? order by observed_at desc, total_tokens desc limit 21`).all(agentId) as UsageRow[];
+  const all = db.prepare(`select * from agent_usage_snapshots where agent_id = ? order by observed_at desc, total_tokens desc limit 21`).all(agentId) as unknown as UsageRow[];
   const rows = all.slice(0, 20).reverse();
   const threads = new Map<string, { threadId: string; totals: TokenCounts; observedAt: string }>();
   const observations = rows.map((row) => {

@@ -21,7 +21,7 @@ function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "devspace-work-ledger-"));
   const project = join(root, "project"); mkdirSync(join(project, ".git"), { recursive: true });
   const state = join(root, "state"); const store = new LocalAgentStore(state); const ledger = new WorkLedger(state);
-  const agent = store.create({ workspaceRoot: project, workspaceId: "ws", profileName: "codex", provider: "codex" });
+  const agent = store.create({ workspaceRoot: project, workspaceId: "ws", profileName: "codex", providerInstanceId: "codex", driver: "codex" });
   store.update(agent.id, { status: "idle" });
   t.after(() => { ledger.close(); store.close(); rmSync(root, { recursive: true, force: true }); });
   const begin = (key: string) => ledger.begin({ root: project, workspaceId: "ws", workItemId: "feature", runKey: key,
