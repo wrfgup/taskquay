@@ -1,6 +1,6 @@
 # Codex Desktop 协议兼容性
 
-DevSpace 的项目适配器明确支持已核验的 Codex CLI 版本，而不是将所有更高版本无条件放行。当前增加 `0.159.2`，保留 `0.153.4`、`0.154.0-alpha.6.2`、`0.155.0-alpha.9.2`。
+DevSpace 的项目适配器明确支持已核验的 Codex CLI 版本，而不是将所有更高版本无条件放行。当前支持 `0.163.0-alpha.10.2`、`0.159.2`、`0.153.4`、`0.154.0-alpha.6.2`、`0.155.0-alpha.9.2`。
 
 2026-10-01 从 Windows Desktop `26.928.2636.0` 实际内置的 `codex-cli 0.159.2` 生成实验协议。`.local/codex-0159-compat/schema` 中的 12 份项目请求/响应定义通过增强后的离线检查：初始化、项目列表/创建/读取、线程读取/归属更新/命名。请求检查使用适配器发送的代表性 payload；响应检查保留对所消费关键字段的结构核验。
 
@@ -57,3 +57,11 @@ pnpm exec tsx scripts/test-with-receipt.ts src/codex-project-schema.test.ts src/
 08:12Z 补充：按用户对该实验目录读取、修改、运行与创建 Codex 项目的明确授权，重新核对唯一目录和正常“信任文件夹”按钮后尝试一次界面操作。计算机工具返回 `coordinate input geometry is unavailable`，不能确认点击生效；未通过修改数据库、全局信任策略或其他隐蔽方式替代该操作。此阻塞是 GUI 自动化可用性，不是 0.159.2 协议不兼容。该窗口仍需本机正常确认，之后回读真实 client/server 映射。
 
 原生修复线程为 `01a0f670-4202-7642-af54-f4c2f2bcf4fb`，DevSpace agent 为 `agt_c45ea38a`。三个受管回合分别完成独立只读审查、修复与测试、上述受限 GUI 操作。完整回执累计 input=3,987,719、output=23,423、total=4,011,142；cached input=3,828,224 为 input 子项，不再次相加。这是本修复 run 的 provider token 观察值，不是订阅额度或账单。
+
+## Desktop 更新后恢复调用（2026-10-18）
+
+原配置指向的 Desktop Codex 可执行文件已被更新移除。使用 `scripts/repair-installed-codex.ts --apply` 备份配置并仅修复 Codex command，指向实际安装的 `896a0166b774037a/codex.exe`，版本为 `0.163.0-alpha.10.2`，SHA-256 为 `f6dbf48cb70f62649c645f26c87dc9bf84cc36986202dfad8e12fb5b8ca70312`。凭据、provider home 和历史未修改。此修复更新当前绝对路径，未来 Desktop 更新移除文件后仍需重新核对。
+
+从该 binary 重新生成 experimental schema，运行 `scripts/verify-codex-project-schema.ts` 的 12 份定义检查全部通过，摘要保存在 `.local/codex-0163-20261018/schema/devspace-project-compatibility.json`。仅将这个准确版本加入已核验列表；邻近未知版本及含额外输出的版本探针仍拒绝。沿用上文七个测试文件的验证命令：42 pass、0 fail、0 skip；收据为 `releases/test-receipts/2026-10-18T04-12-09-920Z-6f423a46-69f8-49a8-8d55-4e8e627f6ff0.json`。类型检查和构建通过。
+
+确认无活动执行后，备份并部署唯一变化的编译模块 `dist/codex-projects.js`，重载服务，健康检查 HTTP 200。随后通过真实 MCP 连接调用原生 `agent_task`，agent `agt_51250451`、provider thread `01a14d37-2bef-7301-9d5f-8f4ccea75d78` 返回 `CODEX_SUBAGENT_OK_20261018`，终态 `completed`，provider turn 为 `01a14d37-449a-7fc2-b15e-6f8bc6725f2e`。本次是最小只读推理验收，不验证任意工程写入或 GUI 操作。唯一受管执行用量完整：input=13,850、output=14、total=13,864；缓存输入9,856已包含在输入中。
