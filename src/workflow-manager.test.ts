@@ -18,7 +18,7 @@ import { WorkflowError } from "./workflow-types.js";
 import type { ServerConfig } from "./config.js";
 import { isManagedWorkflowWorkspace } from "./workflow-workspaces.js";
 
-async function fixture(runner?: typeof runWorkflowScript) {
+async function fixture(runner?: typeof runWorkflowScript, expectedConcurrency?: number) {
   const dir = await mkdtemp(join(tmpdir(), "devspace-workflow-"));
   await mkdir(join(dir, "project"));
   const root = await realpath(join(dir, "project"));
@@ -41,6 +41,7 @@ async function fixture(runner?: typeof runWorkflowScript) {
 
       try {
         await callbacks?.onSessionId?.(`session_${inputs.length}`);
+        if (expectedConcurrency !== undefined) await until(() => maximum >= expectedConcurrency);
 
         if (input.prompt === "commit") {
           await writeFile(join(input.workspaceRoot, "committed.txt"), "preserve this commit");
@@ -71,9 +72,12 @@ async function fixture(runner?: typeof runWorkflowScript) {
 
   const agents = new LocalAgentManager({
     store: new LocalAgentStore(stateDir), pool: new LocalAgentRuntimePool(), loadProfiles: async () => [],
-    subagents: { enabled: true, instructions: "on-demand", providers: [{ id: "codex", driver: "codex", enabled: true }] },
+    subagents: {
+      enabled: true, instructions: "on-demand", providers: [{ id: "codex", driver: "codex", enabled: true }],
+      maxConcurrentAgents: 16, maxConcurrentReaders: 16,
+    },
     drivers: [{
-      providerInstanceId: "codex", provider: "codex", runtimePolicy: { scope: "instance" },
+      providerInstanceId: "codex", provider: "codex", readOnlyConcurrency: true, runtimePolicy: { scope: "instance" },
       capabilities: {
         sessions: { resume: true, close: false }, turns: { interrupt: true, streaming: false },
         configuration: { modelOverride: true, effortOverride: true },
@@ -102,7 +106,7 @@ async function fixture(runner?: typeof runWorkflowScript) {
 }
 
 test("real JS pipeline runs in parallel, preserves order and durable turn ownership", async () => {
-  const f = await fixture();
+  const f = await fixture(undefined, 2);
 
   try {
     const run = await f.workflows.run({ ...f.scope, source: `export const meta = {name:'test',concurrency:2};
@@ -148,7 +152,7 @@ test("shared daemon capacity bounds simultaneous workflows", async () => {
     await Promise.all(Array.from({ length: 16 }, (_, i) => onAgent(String(i), { target: "codex" })));
 
     return "done";
-  });
+  }, 8);
 
   try {
     const source = "export const meta={concurrency:16}; return null;";

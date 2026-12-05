@@ -53,11 +53,13 @@ const RUN_ONLY_OPTIONS: readonly string[] = ["--request-id", "--branch"];
 type ValueOption = typeof VALUE_OPTIONS[number];
 
 export function parseLocalAgentRunArgs(args: string[]): ParsedLocalAgentRunArgs {
-  return parseAgentPromptArgs(
+  const parsed = parseAgentPromptArgs(
     args,
     'Usage: devspace agents run <profile-or-provider> [--model <model>] [--effort <level>] [--write-mode <read_only|allowed|full_access>] [--request-id <key>] [--worktree [--branch <name>]] [--wait [--timeout <seconds>]] "<prompt>"',
     true,
   );
+  if (parsed.requestKey !== undefined) throw new Error("--request-key is for continue; use --task-key for an initial run.");
+  return parsed;
 }
 
 export function parseLocalAgentContinueArgs(args: string[]): ParsedLocalAgentContinueArgs {
