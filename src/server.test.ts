@@ -4,7 +4,7 @@ import type { JsonObject, WireInput } from "./json-value.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -516,10 +516,12 @@ test("open_workspace exposes a usable worktree while Desktop registration is pen
   let finishRegistration!: (receipt: Awaited<ReturnType<typeof ensureDesktopProject>>) => void;
   const pending = new Promise<Awaited<ReturnType<typeof ensureDesktopProject>>>((resolve) => { finishRegistration = resolve; });
   let registrationPath: string | undefined;
+  let registrationSource: string | undefined;
   const context = await fixture(t, {
     git: true,
-    registerProject: async ([root]) => {
+    registerProject: async ([root], _threads, _env, options) => {
       registrationPath = root;
+      registrationSource = options?.managedWorktree?.sourceRoot;
       return pending;
     },
   });
@@ -530,6 +532,7 @@ test("open_workspace exposes a usable worktree while Desktop registration is pen
     const workspace = structuredContent(opened);
     assert.equal(workspace.mode, "worktree");
     assert.equal(workspace.root, registrationPath);
+    assert.equal(registrationSource, await realpath(context.project));
     assert.equal((workspace.project_registration as { status: string }).status, "pending");
     assert.match(JSON.stringify(opened._meta), /"mode":"worktree"/);
 

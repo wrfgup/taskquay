@@ -20,7 +20,7 @@ import { parseCodexUsage } from "./agent-usage.js";
 import { summarizeCodexFailure, summarizeCodexControlFailure } from "./codex-failure-summary.js";
 import { quotaPreflight } from "./codex-quota-preflight.js";
 import { codexActivity, type AgentActivity } from "./agent-progress.js";
-import { ensureDesktopProject, type ProjectReceipt } from "./codex-projects.js";
+import { ensureDesktopProject, projectPathKey, verifiedDesktopVersion, type ProjectReceipt, type DesktopProjectOptions } from "./codex-projects.js";
 import { terminateProcessTree } from "./process-platform.js";
 import { DEVSPACE_VERSION } from "./version.js";
 import type {
@@ -104,7 +104,7 @@ export interface CodexAppServerRuntimeOptions {
   env: NodeJS.ProcessEnv;
   version?: string;
   windowsSandbox?: "mxc";
-  registerProject?: (roots: string[], threadIds: string[], env: NodeJS.ProcessEnv) => Promise<ProjectReceipt>;
+  registerProject?: (roots: string[], threadIds: string[], env: NodeJS.ProcessEnv, options: DesktopProjectOptions) => Promise<ProjectReceipt>;
 }
 
 export function codexAppServerArgs(windowsSandbox?: "mxc", platform = process.platform): string[] {
@@ -174,7 +174,9 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
   async initialize(): Promise<void> {
     await this.rpc.request("initialize", {
       clientInfo: { name: "devspace", title: "DevSpace", version: DEVSPACE_VERSION },
-      capabilities: {},
+      capabilities: this.options.registerProject && verifiedDesktopVersion(`codex-cli ${this.options.version ?? ""}`)
+        ? { experimentalApi: true }
+        : {},
     });
     this.rpc.notify("initialized");
   }
@@ -257,21 +259,43 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
           });
         }
         let threadConfig: Record<string, unknown> = {};
-        const register = async (threadIds: string[]) => {
-          const receipt = await this.options.registerProject?.([input.workspaceRoot], threadIds, this.options.env);
+        const register = async (threadIds: string[], expectedProjectId?: string) => {
+          const receipt = await this.options.registerProject?.([input.workspaceRoot], threadIds, this.options.env, {
+            ...(input.managedWorktreeSource ? { managedWorktree: { sourceRoot: input.managedWorktreeSource } } : {}),
+            expectedProjectId,
+          });
           if (receipt?.status === "partial") throw new AgentProviderUnavailableError({
             code: "PROVIDER_UNAVAILABLE", provider: "codex", operation: "register_project", retryable: false,
             message: JSON.stringify(receipt),
           });
+          return receipt;
         };
         // Registration failure is a control-plane partial result, never a reason to launch/retry inference.
-        await register(input.providerSessionId ? [input.providerSessionId] : []);
+        const project = await register(input.providerSessionId ? [input.providerSessionId] : []);
+        const linkedProjectId = project?.sourceProjectRoot ? project.projectId : undefined;
         let developerInstructions: string | undefined;
-        if (input.analysisOnly || input.profileInstructions) {
+        const writableLinkedWorktree = linkedProjectId && !input.analysisOnly && (input.writeMode === "allowed" || input.writeMode === "full_access");
+        if (input.analysisOnly || input.profileInstructions || writableLinkedWorktree) {
           // Pure configuration RPC: no model request and no global config mutation.
           const settings = await this.rpc.request("config/read", { cwd: input.workspaceRoot, includeLayers: true });
           const effective = asRecord(asRecord(settings)?.config);
           if (!effective) throw new Error("Cannot verify effective Codex configuration; refusing to start a paid turn.");
+          if (writableLinkedWorktree) {
+            const entries = Object.entries(asRecord(effective.projects) ?? {});
+            const trust = (root: string) => {
+              const key = projectPathKey(root);
+              const matches = entries.filter(([path]) => projectPathKey(path) === key);
+              return matches.length > 1 ? "ambiguous" : asRecord(matches[0]?.[1])?.trust_level ?? (matches.length ? "unset" : undefined);
+            };
+            const trustRoot = project?.gitTrustRoot;
+            const trustLevel = trust(input.workspaceRoot) ?? (trustRoot && trust(trustRoot));
+            // Codex can persist trust on writable thread/start. Require an existing
+            // trust decision so headless project grouping cannot grant it.
+            if (trustLevel !== "trusted") throw new AgentProviderUnavailableError({
+              code: "PROVIDER_UNAVAILABLE", provider: "codex", operation: "register_project", retryable: false,
+              message: "Writable delegation requires existing Codex trust for this worktree or its main Git checkout.",
+            });
+          }
           if (input.analysisOnly) threadConfig = restrictedAnalysisConfig(settings);
           if (input.profileInstructions) developerInstructions = [
             typeof effective.developer_instructions === "string" ? effective.developer_instructions : undefined,
@@ -279,11 +303,15 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
           ].filter(Boolean).join("\n\n");
         }
         const openParams = { ...threadParams(input), config: { "features.multi_agent": false, "features.multi_agent_v2": false, ...threadConfig },
+          ...(linkedProjectId ? { runtimeWorkspaceRoots: [input.workspaceRoot] } : {}),
           ...(developerInstructions ? { developerInstructions } : {}) };
+        const newThreadParams = { ...openParams, threadId: undefined, ...(linkedProjectId ? { projectId: linkedProjectId } : {}) };
         let handoffParent: string | undefined;
         let threadResponse: unknown;
         try {
-          threadResponse = await this.rpc.request(input.providerSessionId ? "thread/resume" : "thread/start", openParams);
+          threadResponse = input.providerSessionId
+            ? await this.rpc.request("thread/resume", openParams)
+            : await this.rpc.request("thread/start", newThreadParams);
         } catch (cause) {
           if (!input.providerSessionId || resumeSummary?.historyMode !== "paginated" || !isExplicitPaginatedResumeUnsupported(cause)) throw cause;
           const safeStatus = threadStatusType(resumeSummary);
@@ -304,7 +332,7 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
           // This is a new empty thread. Only the caller's current prompt and
           // separately verified host context reach turn/start; prior responses,
           // release instructions, and provider history are not replayed.
-          threadResponse = await this.rpc.request("thread/start", { ...openParams, threadId: undefined });
+          threadResponse = await this.rpc.request("thread/start", newThreadParams);
         }
         if (input.analysisOnly) {
           const opened = asRecord(threadResponse);
@@ -355,7 +383,7 @@ export class CodexAppServerRuntime implements LocalAgentRuntime {
           try { await this.control("thread/name/set", { threadId, name: input.sessionLabel }); callbacks?.onNameResult?.(true); }
           catch { callbacks?.onNameResult?.(false); }
         }
-        await register([threadId]);
+        await register([threadId], linkedProjectId);
         requestPossible = true;
         await callbacks?.onRequest?.();
         const completed = await this.rpc.runTurn(threadId, turnParams(input, threadId), (value) => {

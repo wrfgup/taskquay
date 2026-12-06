@@ -1038,9 +1038,8 @@ async function fixture(t: TestContext) {
     pool: new LocalAgentRuntimePool(),
     loadProfiles: async () => [profile, disabledProfile, shadowProfile, ...lateProfiles],
     allowedRoots: [root],
-    authorizeManagedWorkspace: (workspaceRoot, workspaceId) => (
-      workspaceId === "ws_managed" && workspaceRoot === directRoot
-    ),
+    managedWorkspaceSource: (workspaceRoot, workspaceId) =>
+      workspaceId === "ws_managed" && workspaceRoot === directRoot ? root : undefined,
     subagents,
     stopTimeoutMs: 200,
   });

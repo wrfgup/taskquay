@@ -5,8 +5,8 @@ import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { lstatSync, realpathSync } from "node:fs";
 import { promisify } from "node:util";
-import { lstat, mkdir, realpath, rm, stat } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { lstat, mkdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { Result, TaggedError, type Result as BetterResult } from "better-result";
 import type { AgentConfig } from "./config.js";
 import {
@@ -30,33 +30,83 @@ export function isManagedWorkspace(
   root: string,
   id: string,
 ): boolean {
+  return managedWorkspaceSource(config, root, id) !== undefined;
+}
+
+export function managedWorkspaceSource(
+  config: Pick<AgentConfig, "stateDir" | "worktreeRoot" | "allowedRoots">,
+  root: string,
+  id: string,
+): string | undefined {
   const store = new SqliteWorkspaceStore(config.stateDir);
 
   try {
     const workspace = store.getSession(id);
-    if (workspace?.status !== "active" || !workspace.managed || workspace.mode !== "worktree" || !workspace.sourceRoot) return false;
+    if (workspace?.status !== "active" || !workspace.managed || workspace.mode !== "worktree" || !workspace.sourceRoot) return;
 
     const entry = lstatSync(workspace.root);
-    if (!entry.isDirectory() || entry.isSymbolicLink()) return false;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) return;
     const canonical = realpathSync.native;
     const path = canonical(root);
     const worktreeRoot = canonical(config.worktreeRoot);
     if (canonicalPathIdentity(path) !== canonicalPathIdentity(canonical(workspace.root))
       || canonicalPathIdentity(path) === canonicalPathIdentity(worktreeRoot)
       || !isPathInsideRoot(workspace.root, config.worktreeRoot)
-      || !isPathInsideRoot(path, worktreeRoot)) return false;
+      || !isPathInsideRoot(path, worktreeRoot)) return;
 
     const sourceRoot = workspace.sourceRoot;
     const source = canonical(sourceRoot);
-    return config.allowedRoots.some((allowed) => {
+    const allowed = config.allowedRoots.some((allowed) => {
       try { return isPathInsideRoot(sourceRoot, allowed) && isPathInsideRoot(source, canonical(allowed)); }
       catch { return false; }
     });
+    return allowed ? source : undefined;
   } catch {
-    return false;
+    return undefined;
   } finally {
     store.close();
   }
+}
+
+/** Require both a Git registration and a matching common directory before reusing project identity. */
+export async function verifyWorktreeSource(root: string, source: string): Promise<string | undefined> {
+  const localEnv = { ...process.env };
+  delete localEnv.GIT_DIR;
+  delete localEnv.GIT_WORK_TREE;
+  delete localEnv.GIT_COMMON_DIR;
+  const read = async (cwd: string, args: string[]) => (await execFileAsync("git", args, {
+    cwd, env: localEnv, windowsHide: true, timeout: 3_000, maxBuffer: 2 * 1024 * 1024,
+  })).stdout;
+  const [listing, sourceCommonDir, worktreeCommonDir, worktreeGitDir] = await Promise.all([
+    read(source, ["worktree", "list", "--porcelain", "-z"]),
+    read(source, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    read(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    read(root, ["rev-parse", "--absolute-git-dir"]),
+  ]);
+  const paths = listing.split("\0").filter((field) => field.startsWith("worktree ")).map((field) => field.slice(9));
+  const [canonicalRoot, canonicalSource, sourceCommon, worktreeCommon, worktreeDir] = await Promise.all([
+    realpath(root), realpath(source), realpath(sourceCommonDir.trim()), realpath(worktreeCommonDir.trim()), realpath(worktreeGitDir.trim()),
+  ]);
+  const matches = (path: string, other: string) => canonicalPathIdentity(path) === canonicalPathIdentity(other);
+  const backPointer = join(worktreeDir, "gitdir");
+  if (matches(canonicalRoot, canonicalSource) || !matches(sourceCommon, worktreeCommon) ||
+    !matches(dirname(worktreeDir), join(sourceCommon, "worktrees")) ||
+    !paths.some((path) => matches(resolve(path), canonicalRoot)) ||
+    !paths.some((path) => matches(resolve(path), canonicalSource)) ||
+    !(await lstat(join(canonicalRoot, ".git"))).isFile()) {
+    throw new Error("Git no longer registers the managed worktree with its source repository.");
+  }
+  const pointer = await lstat(backPointer, { throwIfNoEntry: false });
+  if (
+    !pointer?.isFile() || pointer.size > 64 * 1024 ||
+    !matches(resolve(worktreeDir, (await readFile(backPointer, "utf8")).trim()), join(canonicalRoot, ".git"))) {
+    throw new Error("Git no longer registers the managed worktree with its source repository.");
+  }
+  // The native trust fallback is the main Git checkout. Only use it when its
+  // .git directory is the same common directory observed for this worktree.
+  const main = paths[0];
+  if (!main || !matches(resolve(main, ".git"), sourceCommon)) return undefined;
+  return resolve(main);
 }
 
 export class GitWorktreeError extends Error {

@@ -16,7 +16,7 @@ import { WorkflowStore } from "./workflow-store.js";
 import type { runWorkflowScript } from "./workflow-runner.js";
 import { WorkflowError } from "./workflow-types.js";
 import type { ServerConfig } from "./config.js";
-import { isManagedWorkspace } from "./git-worktrees.js";
+import { managedWorkspaceSource } from "./git-worktrees.js";
 
 async function fixture(runner?: typeof runWorkflowScript, expectedConcurrency?: number) {
   const dir = await mkdtemp(join(tmpdir(), "devspace-workflow-"));
@@ -86,7 +86,7 @@ async function fixture(runner?: typeof runWorkflowScript, expectedConcurrency?: 
       createRuntime: async () => Result.ok(runtime),
     }],
     allowedRoots: [root],
-    authorizeManagedWorkspace: (path, id) => isManagedWorkspace(config, path, id),
+    managedWorkspaceSource: (path, id) => managedWorkspaceSource(config, path, id),
   });
 
   const store = new WorkflowStore(stateDir);

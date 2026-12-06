@@ -106,7 +106,7 @@ export interface LocalAgentManagerOptions {
   loadProfiles: (workspaceRoot: string) => Promise<LocalAgentProfile[]>;
   agentDir?: string;
   allowedRoots?: readonly string[];
-  authorizeManagedWorkspace?: (workspaceRoot: string, workspaceId: string) => boolean;
+  managedWorkspaceSource?: (workspaceRoot: string, workspaceId: string) => string | undefined;
   /** Where `worktree` starts create their checkouts. Without it they are refused. */
   worktreeRoot?: string;
   logger?: LocalAgentManagerLogger;
@@ -201,7 +201,7 @@ export class LocalAgentManager {
   private readonly loadProfiles: (workspaceRoot: string) => Promise<LocalAgentProfile[]>;
   private readonly agentDir?: string;
   private readonly allowedRoots?: readonly string[];
-  private readonly authorizeManagedWorkspace?: (workspaceRoot: string, workspaceId: string) => boolean;
+  private readonly managedWorkspaceSource?: (workspaceRoot: string, workspaceId: string) => string | undefined;
   private readonly worktreeRoot?: string;
   private readonly logger?: LocalAgentManagerLogger;
   private readonly subagents: SubagentsConfig;
@@ -224,7 +224,7 @@ export class LocalAgentManager {
     this.loadProfiles = options.loadProfiles;
     this.agentDir = options.agentDir;
     this.allowedRoots = options.allowedRoots;
-    this.authorizeManagedWorkspace = options.authorizeManagedWorkspace;
+    this.managedWorkspaceSource = options.managedWorkspaceSource;
     this.worktreeRoot = options.worktreeRoot;
     this.logger = options.logger;
     this.subagents = options.subagents;
@@ -990,6 +990,9 @@ export class LocalAgentManager {
       }
       input.value.analysisOnly = analysisOnly;
       input.value.workspaceRoot = record.worktreePath ?? workspaceRoot;
+      if (record.workspaceId && record.driver === "codex" && !record.worktreePath) {
+        input.value.managedWorktreeSource = this.managedWorkspaceSource?.(workspaceRoot, record.workspaceId);
+      }
       if (executionId) this.ledger.requestedConfiguration(executionId, input.value.model, input.value.effort);
       if (executionId) input.value.sessionLabel = this.ledger.sessionTitle(this.ledger.execution(executionId).run_id, record.id);
       const context: LocalAgentRuntimeContext = {
@@ -1341,7 +1344,7 @@ export class LocalAgentManager {
     } catch (cause) {
       // A persisted managed worktree can live outside the source checkout's allowed root.
       try {
-        if (this.authorizeManagedWorkspace?.(normalized, workspaceId)) return Result.ok(normalized);
+        if (this.managedWorkspaceSource?.(normalized, workspaceId)) return Result.ok(normalized);
       } catch {
         // Preserve the original containment failure below.
       }

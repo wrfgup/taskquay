@@ -13,7 +13,7 @@ import { LocalAgentManager } from "./local-agent-manager.js";
 import { LocalAgentRuntimePool } from "./local-agent-runtime-pool.js";
 import { LocalAgentStore } from "./local-agent-store.js";
 import { localAgentProviderConfigRevision } from "./local-agent-config.js";
-import { isManagedWorkspace } from "./git-worktrees.js";
+import { managedWorkspaceSource } from "./git-worktrees.js";
 import { WorkflowManager } from "./workflow-manager.js";
 import { workflowsEnabled } from "./workflow-flag.js";
 import { WorkflowStore } from "./workflow-store.js";
@@ -41,7 +41,7 @@ const manager = new LocalAgentManager({
   logger: log,
   subagents: config.subagents,
   providerAvailability: (providerInstanceId) => localAgentProviderAvailability(providerInstanceId, process.env, config.subagents),
-  authorizeManagedWorkspace: (workspaceRoot, workspaceId) => isManagedWorkspace(config, workspaceRoot, workspaceId),
+  managedWorkspaceSource: (workspaceRoot, workspaceId) => managedWorkspaceSource(config, workspaceRoot, workspaceId),
 });
 
 // Hidden in v1.1: without the flag the daemon has no workflow manager and rejects workflow requests.

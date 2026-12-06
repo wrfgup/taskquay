@@ -6,8 +6,8 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
-import { readDesktopCatalog } from "./codex-desktop-catalog.js";
-import { DesktopRegistrationPendingError, desktopWorkspaceLink, ensureSavedDesktopProject } from "./codex-desktop-open.js";
+import { DesktopMappingPendingError, DesktopProjectMissingError, readDesktopCatalog } from "./codex-desktop-catalog.js";
+import { verifyWorktreeSource } from "./git-worktrees.js";
 import * as z from "zod/v4";
 import { assertAllowedPath, canonicalPathIdentity, expandHomePath, isPathInsideRoot } from "./roots.js";
 
@@ -49,6 +49,8 @@ export interface ProjectReceipt {
   clientProjectId?: string;
   clientRegistration?: "verified" | "missing_or_unverified";
   clientCreation?: "existing" | "requested_and_verified";
+  sourceProjectRoot?: string;
+  gitTrustRoot?: string;
   reused?: boolean;
   provider?: { home: string; command: string; homeMatched: boolean };
   before?: { projectId: string | null; threads: { id: string; cwd: string; projectId: string | null }[] };
@@ -143,14 +145,19 @@ const threadEvidence = ({ id, cwd, projectId }: Thread) => ({ id, cwd, projectId
 export async function registerProject(client: ProjectControl, input: {
   roots: string[]; expectedHome: string; threadIds?: string[];
   desktopCatalog?: { clientProjectId: string; projectId: string; threadIds: string[] };
+  linkedWorktree?: string;
 }): Promise<ProjectReceipt> {
-  const receipt: ProjectReceipt = { protocol: PROJECT_PROTOCOL, status: "partial", roots: input.roots,
+  const receipt: ProjectReceipt = { protocol: PROJECT_PROTOCOL, status: "partial",
+    roots: input.linkedWorktree ? [input.linkedWorktree] : input.roots,
+    ...(input.linkedWorktree ? { sourceProjectRoot: input.roots[0] } : {}),
     createdDirectories: [], uiStatus: "unverified",
     provider: { home: client.home, command: client.command, homeMatched: false } };
   try {
     if (await pathKey(client.home) !== await pathKey(input.expectedHome)) throw new Error("Provider home differs from the Desktop instance. Select the matching provider home.");
     receipt.provider!.homeMatched = true;
     const keys = await Promise.all(input.roots.map(pathKey));
+    const threadKeys = input.linkedWorktree ? [await pathKey(input.linkedWorktree)] : keys;
+    if (input.linkedWorktree && !input.desktopCatalog) throw new Error("A linked worktree requires a verified Desktop source project.");
     const all = await listProjects(client);
     const matches: Project[] = [];
     for (const project of all) {
@@ -164,7 +171,10 @@ export async function registerProject(client: ProjectControl, input: {
     let project = selected[0];
     const threads = await Promise.all([...new Set(input.threadIds ?? [])].map((id) => readThread(client, id)));
     for (const thread of threads) {
-      if (!keys.includes(await pathKey(thread.cwd))) throw new Error("Thread cwd differs from the requested roots; refusing reassignment.");
+      if (!threadKeys.includes(await pathKey(thread.cwd))) throw new Error("Thread cwd differs from the requested roots; refusing reassignment.");
+      if (input.linkedWorktree && thread.projectId !== project?.id) {
+        throw new Error("Worktree thread does not belong to the verified Desktop source project.");
+      }
       if (thread.projectId !== null && thread.projectId !== project?.id &&
         !(input.desktopCatalog?.threadIds.includes(thread.id) && matches.some(p => p.id === thread.projectId))) {
         throw new Error("Thread already belongs to another project; refusing reassignment.");
@@ -275,27 +285,63 @@ export async function connectDesktopProjects(env: NodeJS.ProcessEnv = process.en
   } catch (error) { await close(); throw error; }
 }
 
-export async function ensureDesktopProject(roots: string[], threadIds: string[] = [], env: NodeJS.ProcessEnv = process.env): Promise<ProjectReceipt> {
-  if (!hasDesktop(env)) return { protocol: PROJECT_PROTOCOL, status: "not_applicable", roots, createdDirectories: [], uiStatus: "unverified" };
+export interface DesktopProjectOptions {
+  managedWorktree?: { sourceRoot?: string };
+  expectedProjectId?: string;
+}
+
+export async function ensureDesktopProject(
+  roots: string[], threadIds: string[] = [], env: NodeJS.ProcessEnv = process.env, options: DesktopProjectOptions = {},
+): Promise<ProjectReceipt> {
+  const base = { protocol: PROJECT_PROTOCOL, roots, createdDirectories: [], uiStatus: "unverified" as const };
+  if (!hasDesktop(env) && !options.expectedProjectId) return { ...base, status: "not_applicable" };
+  const home = desktopHome(env);
   let client: ProjectControl | undefined;
   try {
+    const workspaceRoots = await Promise.all(roots.map(root => realpath(root)));
+    const worktree = options.managedWorktree;
+    if (worktree && (workspaceRoots.length !== 1 || !worktree.sourceRoot)) {
+      throw new Error("Cannot verify the active managed worktree and its authorized source repository.");
+    }
     client = await connectDesktopProjects(env);
-    if (await pathKey(client.home) !== await pathKey(desktopHome(env))) throw new Error("Desktop provider home differs; no client workspace was opened.");
-    const saved = await ensureSavedDesktopProject(roots, desktopHome(env), projectPathKey, env);
-    const desktopCatalog = saved.catalog;
-    const receipt = { ...await registerProject(client, { roots, threadIds, expectedHome: desktopHome(env), desktopCatalog }), clientCreation: saved.creation };
-    const after = await readDesktopCatalog(roots, desktopHome(env), projectPathKey);
+    if (await pathKey(client.home) !== await pathKey(home)) throw new Error("Provider home differs from the Desktop instance.");
+    let catalogRoots = workspaceRoots;
+    const direct = await readDesktopCatalog(catalogRoots, home, projectPathKey).catch(error => {
+      if (worktree && (error instanceof DesktopProjectMissingError || error instanceof DesktopMappingPendingError)) return undefined;
+      throw error;
+    });
+    // Preserve an existing assignment when a separate worktree project was
+    // registered after the thread was created in its source project.
+    const pinned = options.expectedProjectId ??
+      (worktree && direct && threadIds.length ? (await readThread(client, threadIds[0]!)).projectId : undefined);
+    let desktopCatalog = direct;
+    let linkedWorktree: string | undefined;
+    let gitTrustRoot: string | undefined;
+    if (worktree && (!direct || (pinned && pinned !== direct.projectId))) {
+      linkedWorktree = workspaceRoots[0]!;
+      const source = await realpath(worktree.sourceRoot!);
+      const main = await verifyWorktreeSource(linkedWorktree, source);
+      if (main && projectPathKey(main) === projectPathKey(source)) gitTrustRoot = source;
+      catalogRoots = [source];
+      desktopCatalog = await readDesktopCatalog(catalogRoots, home, projectPathKey);
+    }
+    if (!desktopCatalog || (pinned && desktopCatalog.projectId !== pinned)) throw new Error("Desktop project identity changed during registration.");
+    const receipt = { ...await registerProject(client, {
+      roots: catalogRoots, linkedWorktree, threadIds, expectedHome: home, desktopCatalog,
+    }), clientCreation: "existing" as const, ...(gitTrustRoot ? { gitTrustRoot } : {}) };
+    const after = await readDesktopCatalog(catalogRoots, home, projectPathKey);
     if (after.projectId !== desktopCatalog.projectId || after.clientProjectId !== desktopCatalog.clientProjectId) {
       return { ...receipt, status: "partial", clientRegistration: "missing_or_unverified", action: "Desktop project changed concurrently; re-observe before starting a model." };
     }
     return receipt;
   } catch (error) {
-    if (error instanceof DesktopRegistrationPendingError) {
-      return { protocol: PROJECT_PROTOCOL, status: "partial", roots, createdDirectories: [], uiStatus: "unverified",
-        clientRegistration: "missing_or_unverified", code: "DESKTOP_REGISTRATION_PENDING", action: error.message,
-        ...(roots.length === 1 && process.platform === "win32" ? { workspaceUrl: desktopWorkspaceLink(roots[0]!) } : {}) };
+    if (error instanceof DesktopProjectMissingError || error instanceof DesktopMappingPendingError) {
+      return { ...base, status: "partial", clientRegistration: "missing_or_unverified", code: "DESKTOP_PROJECT_NOT_REGISTERED",
+        action: options.managedWorktree
+          ? "Select a source repository with a verified Codex Desktop project to delegate in a managed worktree."
+          : "Select a directory with a verified Codex Desktop project to delegate." };
     }
-    return { protocol: PROJECT_PROTOCOL, status: "partial", roots, createdDirectories: [], uiStatus: "unverified",
+    return { ...base, status: "partial",
       clientRegistration: "missing_or_unverified", code: "DESKTOP_CONTROL_UNAVAILABLE", action: error instanceof z.ZodError ? "Unsupported Desktop saved-project schema; update the adapter." : error instanceof Error ? error.message : "Inspect Desktop control connection." };
   } finally { await client?.close(); }
 }

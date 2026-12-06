@@ -14,6 +14,7 @@ import {
   ManagedWorktreeError,
   managedWorktreeRecoveryRef,
   restoreManagedWorktree,
+  verifyWorktreeSource,
 } from "./git-worktrees.js";
 import {
   SqliteWorkspaceStore,
@@ -35,6 +36,8 @@ test("only the active managed worktree for an allowed source can be delegated", 
   assert.equal(isManagedWorkspace(config, fixture.worktreePath, "ws_wrong"), false);
   assert.equal(isManagedWorkspace(config, fixture.worktreeRoot, id), false);
   assert.equal(isManagedWorkspace({ ...config, allowedRoots: [] }, fixture.worktreePath, id), false);
+  assert.equal(await verifyWorktreeSource(fixture.worktreePath, fixture.sourceRoot), fixture.sourceRoot);
+  await assert.rejects(verifyWorktreeSource(fixture.sourceRoot, fixture.sourceRoot), /Git no longer registers/);
 
   unwrap(fixture.store.markSessionPruned(id));
   assert.equal(isManagedWorkspace(config, fixture.worktreePath, id), false);

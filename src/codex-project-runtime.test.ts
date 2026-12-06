@@ -118,6 +118,51 @@ test("project partial blocks inference and preserves an already-created thread i
   } finally { await runtime.close(); }
 });
 
+test("a new worktree thread keeps its execution root and inherits only the verified project identity", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "devspace-source-project-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const source = join(root, "fake.cjs"), log = join(root, "requests.jsonl");
+  await writeFile(source, `const fs=require('fs');
+    require('readline').createInterface({input:process.stdin}).on('line',line=>{
+      const m=JSON.parse(line); fs.appendFileSync(${JSON.stringify(log)},JSON.stringify(m)+'\\n');
+      if(m.id==null)return;
+      const result=m.method==='thread/start'?{thread:{id:'linked-thread'}}:m.method==='config/read'?{config:{projects:{}}}:{};
+      process.stdout.write(JSON.stringify({id:m.id,result})+'\\n');
+    });`);
+  const command = join(root, process.platform === "win32" ? "fake.cmd" : "fake");
+  await writeFile(command, process.platform === "win32" ? `@echo off\r\n"${process.execPath}" "${source}"\r\n` : `#!/bin/sh\nexec '${process.execPath}' '${source}'\n`);
+  await chmod(command, 0o700);
+  const sourceRoot = join(root, "source");
+  const runtime = new CodexAppServerRuntime({
+    command, env: process.env, version: "0.167.0-alpha.3.2",
+    registerProject: async (roots, threads, _env, options) => {
+      assert.equal(options.managedWorktree?.sourceRoot, sourceRoot);
+      if (threads.length) assert.equal(options.expectedProjectId, "source-project");
+      return { protocol: "fixture", status: threads.length ? "partial" : "persisted_registration",
+        roots, createdDirectories: [], uiStatus: "unverified", sourceProjectRoot: sourceRoot,
+        gitTrustRoot: sourceRoot, projectId: "source-project" };
+    },
+  });
+  try {
+    await runtime.initialize();
+    const input = { workspaceRoot: root, managedWorktreeSource: sourceRoot, prompt: "fixture" };
+    const writable = await runtime.run({ ...input, writeMode: "allowed" });
+    assert(writable.isErr());
+    assert.match(writable.error.message, /requires existing Codex trust/);
+    const readOnly = await runtime.run(input);
+    assert(readOnly.isErr(), "Partial readback prevents inference");
+    const requests = (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(requests[0].params.capabilities.experimentalApi, true);
+    const starts = requests.filter(request => request.method === "thread/start");
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].params.projectId, "source-project");
+    assert.equal(starts[0].params.cwd, root);
+    assert.deepEqual(starts[0].params.runtimeWorkspaceRoots, [root]);
+    assert.equal(starts[0].params.sandbox, "read-only");
+    assert(!requests.some(request => request.method === "turn/start"));
+  } finally { await runtime.close(); }
+});
+
 test("silent optional quota metadata is bounded and does not bypass project verification", { timeout: 15_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "devspace-quota-silent-"));
   t.after(() => rm(root, { recursive: true, force: true }));

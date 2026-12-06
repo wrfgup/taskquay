@@ -55,6 +55,33 @@ test("an existing multi-root project is reused without dropping other roots", as
   assert.deepEqual(receipt.after?.roots, [f.root, "D:\\notes"]);
 });
 
+test("a linked worktree verifies its own thread cwd and existing source project without reassignment", async () => {
+  const f = fixture();
+  await registerProject(f.client, { roots: [f.root], expectedHome: f.home });
+  f.calls.length = 0;
+  const linkedWorktree = "C:\\devspace\\worktrees\\first";
+  const original = f.threads.get("original")!;
+  original.cwd = linkedWorktree;
+  original.projectId = "saved";
+  const input = {
+    roots: [f.root], linkedWorktree, expectedHome: f.home, threadIds: ["original"],
+    desktopCatalog: { clientProjectId: "desktop", projectId: "saved", threadIds: [] },
+  };
+  const receipt = await registerProject(f.client, input);
+  assert.equal(receipt.clientRegistration, "verified");
+  assert.equal(receipt.sourceProjectRoot, f.root);
+  assert.deepEqual(receipt.roots, [linkedWorktree]);
+  assert.deepEqual(receipt.after?.threads, [{ id: "original", cwd: linkedWorktree, projectId: "saved" }]);
+
+  original.projectId = null;
+  assert.equal((await registerProject(f.client, input)).status, "partial");
+  original.projectId = "saved";
+  original.cwd = f.root;
+  assert.equal((await registerProject(f.client, input)).status, "partial");
+  assert.equal((await registerProject(f.client, { ...input, desktopCatalog: undefined })).status, "partial");
+  assert(!f.calls.some(({ method }) => method === "project/create" || method === "thread/metadata/update"));
+});
+
 test("lost successful create response is recovered without another project or model", async () => {
   const f = fixture(); let loseResponse = true;
   const disconnected = { ...f.client, request: async (method: ProjectMethod, params: any) => {

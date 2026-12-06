@@ -14,6 +14,8 @@ export type LocalAgentWriteMode = "read_only" | "allowed" | "full_access";
 export interface LocalAgentRunInput {
   prompt: string;
   workspaceRoot: string;
+  /** Authorized source repository from the persisted managed workspace. */
+  managedWorktreeSource?: string;
   providerSessionId?: string;
   writeMode?: LocalAgentWriteMode;
   model?: string;

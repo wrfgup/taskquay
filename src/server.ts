@@ -3,7 +3,7 @@ import { ConflictingToolAliasError, normalizeCachedToolCall } from "./mcp-cached
 import { textPage, REPLY_BYTES } from "./bounded-reply.js";
 import { argumentFingerprint } from "./mcp-request-diagnostics.js";
 import { ensureDesktopProject, type ProjectReceipt } from "./codex-projects.js";
-import { desktopWorkspaceLink } from "./codex-desktop-open.js";
+import { managedWorkspaceSource } from "./git-worktrees.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { WorkLedger as ProjectWorkLedger } from "./work-ledger.js";
 import { unsafeNarrow } from "./unsafe-narrow.js";
@@ -607,7 +607,9 @@ function registerMcpSurface(
       let registration = desktopRegistrations.get(workspace.root);
       if (!registration) {
         const root = workspace.root;
-        registration = Promise.resolve().then(() => registerProject([root])).catch((): ProjectReceipt => ({
+        registration = Promise.resolve().then(() => registerProject([root], [], process.env, {
+          ...(workspace.worktree?.managed ? { managedWorktree: { sourceRoot: managedWorkspaceSource(config, root, workspace.id) } } : {}),
+        })).catch((): ProjectReceipt => ({
           status: "partial", protocol: "codex-app-server-projects", roots: [root], createdDirectories: [], uiStatus: "unverified",
           code: "DESKTOP_CONTROL_UNAVAILABLE",
           action: "Inspect Codex Desktop registration for this workspace before delegating.",
@@ -703,8 +705,7 @@ function registerMcpSurface(
       ]);
       const projectRegistration = { devspaceProjectId, ...(registrationReceipt ?? {
         status: "pending",
-        action: "Use this workspace now. If Codex Desktop asks you to trust the folder, confirm it there before delegating.",
-        ...(process.platform === "win32" ? { workspaceUrl: desktopWorkspaceLink(workspace.root) } : {}),
+        action: "The workspace is ready. Codex delegation verifies the Desktop project before starting.",
       }) };
 
       const resultContent: ToolContent[] = [
